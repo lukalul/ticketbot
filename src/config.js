@@ -12,6 +12,7 @@ const DEFAULTS = {
   escalationMinutes: 30,
   brandName: 'Ticket Bot',
   brandImageUrl: null,
+  colorScheme: 'purple',
   staffRoleIds: [],
   higherUpRoleIds: [],
 };

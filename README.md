@@ -81,7 +81,7 @@ The bot registers its slash commands, runs a permissions health check, and logs 
 
 As the `adminUserId` account, run **`/setup`** — it opens a dropdown menu covering everything:
 
-🎨 Branding · 📄 Transcript channel · 📝 Log channel · 📊 Stats channel · 🔍 Staff-stats channel · 🧵 Staff threads channel · 👥 Staff team role · 🛡️ Staff roles · ⭐ Higher-up roles · ⏳ Panel cooldown · 🚨 Escalation time
+🎨 Branding · 🎨 Color scheme · 📄 Transcript channel · 📝 Log channel · 📊 Stats channel · 🔍 Staff-stats channel · 🧵 Staff threads channel · 👥 Staff team role · 🛡️ Staff roles · ⭐ Higher-up roles · ⏳ Panel cooldown · 🚨 Escalation time
 
 Then post the panel with **`/panel`** wherever you want it. 🎉
 
@@ -172,6 +172,7 @@ Then post the panel with **`/panel`** wherever you want it. 🎉
 
 - `/setup` → **Branding** sets the bot's display name and an optional logo image URL, applied instantly everywhere (embed footers, welcome messages, transcripts) — no restart needed.
 - Defaults to "Ticket Bot" with no image if never set.
+- `/setup` → **Color scheme** picks the accent color used across every message (purple/blue/teal/monochrome, defined in `src/messages.js`) — applies instantly, no restart. Success/error/warning colors never change, so a warning can never visually read as a success regardless of scheme.
 - `/panel` accepts `title:`/`description:` options to override the panel text per-post without touching code.
 - All other bot text lives in `src/messages.js` — edit it freely, including the `/reply` canned-reply library.
 

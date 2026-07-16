@@ -16,19 +16,47 @@ const BRAND = {
   get footer() {
     return `${BRAND.name} support`;
   },
-  // Purple theme
-  color: 0xa855f7,
 };
 
+/**
+ * Named accent-color schemes, picked via /setup -> Color scheme. Each palette
+ * defines all four colors so the shape always matches COLORS below, but
+ * green/red/yellow are deliberately kept identical across every palette —
+ * those are universal status signals (success/error/warning), not brand
+ * decoration, and a "warning" must never visually read as a "success" no
+ * matter which scheme is active. Only `main` (the brand accent) varies, and
+ * each one is chosen to stay clearly outside the red/green/yellow hue range.
+ */
+const PALETTES = {
+  purple: { main: 0xa855f7, green: 0x57f287, red: 0xed4245, yellow: 0xfee75c },
+  blue: { main: 0x3b82f6, green: 0x57f287, red: 0xed4245, yellow: 0xfee75c },
+  teal: { main: 0x14b8a6, green: 0x57f287, red: 0xed4245, yellow: 0xfee75c },
+  monochrome: { main: 0x99aab5, green: 0x57f287, red: 0xed4245, yellow: 0xfee75c },
+};
+
+/** Live palette lookup — reads config.colorScheme fresh on every access, same as BRAND. */
+function activePalette() {
+  return PALETTES[config.colorScheme] ?? PALETTES.purple;
+}
+
 const COLORS = {
-  main: BRAND.color,
-  green: 0x57f287,
-  red: 0xed4245,
-  yellow: 0xfee75c,
+  get main() {
+    return activePalette().main;
+  },
+  get green() {
+    return activePalette().green;
+  },
+  get red() {
+    return activePalette().red;
+  },
+  get yellow() {
+    return activePalette().yellow;
+  },
 };
 
 module.exports = {
   BRAND,
+  PALETTES,
   COLORS,
 
   // ---------- ticket panel ----------
