@@ -1,0 +1,26 @@
+{
+  "name": "ticket-bot",
+  "version": "1.0.0",
+  "description": "A feature-rich, self-hosted Discord ticket bot with interactive setups, stats tracking, HTML transcripts, and built-in staff threads.",
+  "main": "index.js",
+  "license": "MIT",
+  "author": "",
+  "repository": {
+    "type": "git",
+    "url": ""
+  },
+  "bugs": {
+    "url": ""
+  },
+  "homepage": "",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node index.js",
+    "setup": "node -e \"const fs = require('fs'); if (!fs.existsSync('config.js')) { fs.copyFileSync('config.example.js', 'config.js'); console.log('Created config.js from template!'); } else { console.log('config.js already exists.'); }\""
+  },
+  "dependencies": {
+    "discord.js": "^14.26.5"
+  }
+}
