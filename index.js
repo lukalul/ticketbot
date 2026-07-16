@@ -102,6 +102,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
     } else if (interaction.isStringSelectMenu()) {
       if (interaction.customId === 'setup:menu') return await extras.setupMenuSelect(interaction);
       if (interaction.customId === 'setup:pick:colorscheme') return await extras.setupColorSchemePick(interaction);
+      if (interaction.customId === 'setup:pick:panel:edit') return await extras.setupPanelEditPick(interaction);
+      if (interaction.customId === 'setup:pick:panel:remove') return await extras.setupPanelRemovePick(interaction);
     } else if (interaction.isChannelSelectMenu()) {
       if (interaction.customId.startsWith('setup:pick:channel:')) return await extras.setupChannelPick(interaction);
     } else if (interaction.isRoleSelectMenu()) {
@@ -110,11 +112,10 @@ client.on(Events.InteractionCreate, async (interaction) => {
       if (interaction.customId.startsWith('rate:')) {
         return await extras.ratingButton(interaction);
       }
+      if (interaction.customId.startsWith('panel:type:')) {
+        return await tickets.openTicketModal(interaction, interaction.customId.slice('panel:type:'.length));
+      }
       switch (interaction.customId) {
-        case 'panel:discord':
-          return await tickets.openTicketModal(interaction, 'discord');
-        case 'panel:website':
-          return await tickets.openTicketModal(interaction, 'website');
         case 'ticket:claim':
           return await tickets.claimTicket(interaction);
         case 'ticket:close':
@@ -128,10 +129,8 @@ client.on(Events.InteractionCreate, async (interaction) => {
       }
     } else if (interaction.isModalSubmit()) {
       if (interaction.customId.startsWith('ticketmodal:')) {
-        const type = interaction.customId.split(':')[1];
-        if (type === 'discord' || type === 'website') {
-          return await tickets.createTicket(interaction, type, interaction.fields.getTextInputValue('reason'));
-        }
+        const typeId = interaction.customId.slice('ticketmodal:'.length);
+        return await tickets.createTicket(interaction, typeId, interaction.fields.getTextInputValue('reason'));
       } else if (interaction.customId.startsWith('ratemodal:')) {
         return await extras.ratingModal(interaction);
       } else if (interaction.customId.startsWith('setup:modal:')) {

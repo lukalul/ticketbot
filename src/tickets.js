@@ -50,6 +50,31 @@ const channelLocked = (fn) => (interaction, ...args) =>
 
 const COLORS = M.COLORS;
 
+// ---------- ticket types (panel buttons) ----------
+
+const BUTTON_STYLES = {
+  Primary: ButtonStyle.Primary,
+  Secondary: ButtonStyle.Secondary,
+  Success: ButtonStyle.Success,
+  Danger: ButtonStyle.Danger,
+};
+
+/** Live list of configured ticket types — always at least one entry. */
+function getTicketTypes() {
+  return Array.isArray(config.ticketTypes) && config.ticketTypes.length
+    ? config.ticketTypes
+    : [{ id: 'general', label: 'Support', emoji: '🎫', style: 'Primary' }];
+}
+
+/** Resolve one type by id, falling back gracefully if it was since removed/renamed. */
+function getTicketType(id) {
+  return getTicketTypes().find((t) => t.id === id) ?? { id, label: id, emoji: '🎫', style: 'Primary' };
+}
+
+function buttonStyleOf(type) {
+  return BUTTON_STYLES[type?.style] ?? ButtonStyle.Primary;
+}
+
 /**
  * Components V2 building block used for every message the bot sends. Unlike
  * the old EmbedBuilder-shaped shim, every method here appends real, distinct
@@ -222,18 +247,28 @@ async function announceInTicket(channel, container, extra = {}) {
 // ---------- panel ----------
 
 async function postPanel(interaction, title, description) {
-  // Two distinct, unrelated choices — a real ActionRow, not accessories.
+  const types = getTicketTypes();
+
+  // One button per configured ticket type — unrelated choices, so a real
+  // ActionRow (or several, chunked at 5 per row, Discord's per-row limit).
   const container = brandContainer()
     .setTitle(title || M.panel.title)
-    .setDescription(description || M.panel.description)
+    .setDescription(description || M.panel.description(types))
     .addSeparator()
     .addFooter();
 
-  const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('panel:discord').setLabel(M.panel.discordButton).setEmoji('🟪').setStyle(ButtonStyle.Primary),
-    new ButtonBuilder().setCustomId('panel:website').setLabel(M.panel.websiteButton).setEmoji('🌐').setStyle(ButtonStyle.Success)
-  );
-  container.addActionRowComponents(row);
+  const rows = [];
+  for (let i = 0; i < types.length; i += 5) {
+    const chunk = types.slice(i, i + 5);
+    rows.push(
+      new ActionRowBuilder().addComponents(
+        chunk.map((t) =>
+          new ButtonBuilder().setCustomId(`panel:type:${t.id}`).setLabel(t.label).setEmoji(t.emoji).setStyle(buttonStyleOf(t))
+        )
+      )
+    );
+  }
+  container.addActionRowComponents(...rows.slice(0, 5)); // 5 rows is Discord's hard cap
 
   await interaction.channel.send({ components: [container], flags: MessageFlags.IsComponentsV2 });
   await ephemeral(interaction, 'Ticket panel posted.');
@@ -309,7 +344,7 @@ function cooldownRemaining(userId) {
   return remaining > 0 ? Math.ceil(remaining / 1000) : 0;
 }
 
-async function openTicketModal(interaction, type) {
+async function openTicketModal(interaction, typeId) {
   const ban = store.getBan(interaction.user.id);
   if (ban) {
     return ephemeral(interaction, M.ban.rejected(ban.reason));
@@ -325,9 +360,10 @@ async function openTicketModal(interaction, type) {
     return ephemeral(interaction, M.errors.cooldown(cooldown));
   }
 
+  const type = getTicketType(typeId);
   const modal = new ModalBuilder()
-    .setCustomId(`ticketmodal:${type}`)
-    .setTitle(type === 'discord' ? M.modal.discordTitle : M.modal.websiteTitle);
+    .setCustomId(`ticketmodal:${typeId}`)
+    .setTitle(M.modal.title(type.label));
 
   const reasonInput = new TextInputBuilder()
     .setCustomId('reason')
@@ -343,8 +379,9 @@ async function openTicketModal(interaction, type) {
   await interaction.showModal(modal);
 }
 
-async function createTicket(interaction, type, reason) {
+async function createTicket(interaction, typeId, reason) {
   const { guild, user, member } = interaction;
+  const type = getTicketType(typeId);
 
   const ban = store.getBan(user.id);
   if (ban) {
@@ -372,7 +409,7 @@ async function createTicket(interaction, type, reason) {
     channel = await guild.channels.create({
       name,
       type: ChannelType.GuildText,
-      topic: `Ticket #${number} | ${type} support | Opened by ${user.username} (${user.id})`,
+      topic: `Ticket #${number} | ${type.label} | Opened by ${user.username} (${user.id})`,
       permissionOverwrites: baseOverwrites(guild, user.id),
     });
   } catch (err) {
@@ -399,7 +436,7 @@ async function createTicket(interaction, type, reason) {
     guildId: guild.id,
     number,
     name,
-    type,
+    type: typeId,
     openerId: user.id,
     openerTag: user.username,
     openerName: member?.displayName ?? user.username,
@@ -476,7 +513,7 @@ async function createTicket(interaction, type, reason) {
   store.historyUpsert(number, {
     number,
     name,
-    type,
+    type: typeId,
     openerId: user.id,
     openerTag: user.username,
     reason: reason || null,
@@ -531,7 +568,7 @@ async function createTicket(interaction, type, reason) {
     guild,
     brandContainer(COLORS.green)
       .setTitle('🎫 Ticket opened')
-      .setDescription(`**${name}** (${type} support) opened by ${userLabel(member ?? user)} — <#${channel.id}>`)
+      .setDescription(`**${name}** (${type.label}) opened by ${userLabel(member ?? user)} — <#${channel.id}>`)
   );
 
   await interaction.editReply({ content: `Your ticket has been created: <#${channel.id}>` });
@@ -998,7 +1035,7 @@ async function generateAndSendTranscript(guild, ticket, meta, ticketChannel = nu
     )
     .addSeparator()
     .addLine(
-      `**Type**\n${ticket.type === 'discord' ? 'Discord Support' : 'Website Support'}\n\n` +
+      `**Type**\n${getTicketType(ticket.type).label}\n\n` +
         `**Reason**\n${meta.reason || 'No reason provided'}\n\n` +
         `**Messages**\n${messages.length}`
     )
@@ -1661,6 +1698,9 @@ module.exports = {
   ephemeral,
   sendLog,
   brandContainer,
+  getTicketTypes,
+  getTicketType,
+  buttonStyleOf,
   postPanel,
   openTicketModal,
   // ticket creation is serialized per user (blocks double-submits),
