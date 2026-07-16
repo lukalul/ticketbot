@@ -2,7 +2,7 @@
 
 **A full-featured, self-hosted Discord support ticket bot** — panel-based ticket creation, staff claiming with channel locking, scheduled close/delete, staff discussion threads, ratings, and gorgeous auto-generated HTML transcripts (attachments, avatars, and animated GIFs included).
 
-Drop it into any server and make it yours: the bot's name and logo are rebrandable straight from Discord with `/setup`, no code or redeploy required.
+Drop it into any server and make it yours: the bot's name and logo are rebrandable straight from Discord with `/setup`, no code or redeploy required. Every message the bot sends is built with Discord's [Components V2](https://discord.com/developers/docs/components/overview) UI system rather than classic embeds — same information, a more flexible layout.
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 ![Node](https://img.shields.io/badge/node-%3E%3D22.5.0-brightgreen.svg)
@@ -22,6 +22,7 @@ Drop it into any server and make it yours: the bot's name and logo are rebrandab
 - ⭐ **Ratings & stats** — DM rating prompts, `/stats` leaderboard, `/staffstats` deep-dive
 - 🚫 **Ticket bans**, full **`/history`**, canned **`/reply`** replies
 - 🎨 **Rebrandable** — name + logo image, both set live via `/setup`, no restart needed
+- 🧩 **Components V2 UI** — every panel, announcement, and menu is built from Discord's modern component system instead of classic embeds
 - 🔐 **Single-admin gate** — one Discord user ID in `config.js` controls all of `/setup` and `/test`, not editable from Discord itself
 
 ---
@@ -80,7 +81,7 @@ The bot registers its slash commands, runs a permissions health check, and logs 
 
 As the `adminUserId` account, run **`/setup`** — it opens a dropdown menu covering everything:
 
-🎨 Branding · 📄 Transcript channel · 📝 Log channel · 📊 Stats channel · 🔍 Staff-stats channel · 🧵 Staff threads channel · 👥 Staff team role · 🛡️ Staff roles · ⭐ Higher-up roles · ⏳ Panel cooldown · 🚨 Escalation time
+🎨 Branding · 🎨 Color scheme · 📄 Transcript channel · 📝 Log channel · 📊 Stats channel · 🔍 Staff-stats channel · 🧵 Staff threads channel · 👥 Staff team role · 🛡️ Staff roles · ⭐ Higher-up roles · ⏳ Panel cooldown · 🚨 Escalation time
 
 Then post the panel with **`/panel`** wherever you want it. 🎉
 
@@ -171,6 +172,7 @@ Then post the panel with **`/panel`** wherever you want it. 🎉
 
 - `/setup` → **Branding** sets the bot's display name and an optional logo image URL, applied instantly everywhere (embed footers, welcome messages, transcripts) — no restart needed.
 - Defaults to "Ticket Bot" with no image if never set.
+- `/setup` → **Color scheme** picks the accent color used across every message (purple/blue/teal/monochrome, defined in `src/messages.js`) — applies instantly, no restart. Success/error/warning colors never change, so a warning can never visually read as a success regardless of scheme.
 - `/panel` accepts `title:`/`description:` options to override the panel text per-post without touching code.
 - All other bot text lives in `src/messages.js` — edit it freely, including the `/reply` canned-reply library.
 

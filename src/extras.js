@@ -5,6 +5,8 @@ const {
   ModalBuilder,
   TextInputBuilder,
   TextInputStyle,
+  TextDisplayBuilder,
+  ThumbnailBuilder,
   MessageFlags,
   ChannelType,
   StringSelectMenuBuilder,
@@ -22,7 +24,7 @@ const M = require('./messages');
 const attachments = require('./attachments');
 const { buildTranscriptHTML } = require('./transcript');
 const { DATA_DIR } = require('./db');
-const { isStaff, isHigherUp, userLabel, ephemeral, sendLog, brandEmbed, checkSetupIssues } = require('./tickets');
+const { isStaff, isHigherUp, userLabel, ephemeral, sendLog, brandContainer, checkSetupIssues } = require('./tickets');
 
 const COLORS = M.COLORS;
 
@@ -95,7 +97,10 @@ async function statsCommand(interaction) {
   const perStaff = stats.perStaff(period);
   if (perStaff.size === 0) {
     return interaction.editReply({
-      embeds: [brandEmbed().setTitle('📊 Ticket Leaderboard').setDescription(`No ticket activity recorded for **${PERIOD_LABELS[period]}**.`)],
+      components: [
+        brandContainer().setTitle('📊 Ticket Leaderboard').setDescription(`No ticket activity recorded for **${PERIOD_LABELS[period]}**.`),
+      ],
+      flags: MessageFlags.IsComponentsV2,
     });
   }
 
@@ -110,28 +115,41 @@ async function statsCommand(interaction) {
     rows.sort((a, b) => b.claims - a.claims || b.closes - a.closes);
   }
 
+  // Each row is a real Section — rank/stats text beside that staff member's
+  // avatar — instead of one bold-text block. A brand logo thumbnail (if
+  // configured) already costs a Section of its own at the top, so cap rows
+  // at 9 instead of 10 in that case to stay comfortably under the
+  // 40-component limit (title/desc/separator + up to 10 * 3-component rows
+  // + a possible brand-logo Section is right at the edge otherwise).
   const medals = ['🥇', '🥈', '🥉'];
-  const lines = [];
-  for (let i = 0; i < Math.min(rows.length, 10); i++) {
-    const r = rows[i];
+  const maxRows = config.brandImageUrl ? 9 : 10;
+  const shown = rows.slice(0, maxRows);
+
+  const container = brandContainer()
+    .setTitle('📊 Ticket Leaderboard')
+    .setDescription(
+      `**Period:** ${PERIOD_LABELS[period]} • **Sorted by:** ${sort === 'response' ? 'Fastest first response' : 'Tickets handled'}`
+    )
+    .addSeparator();
+
+  for (let i = 0; i < shown.length; i++) {
+    const r = shown[i];
     const user = await interaction.client.users.fetch(r.staffId).catch(() => null);
     const name = user ? user.username : `Unknown (${r.staffId})`;
     const rank = medals[i] ?? `**${i + 1}.**`;
     const stars = r.avgStars !== null ? ` | ⭐ ${r.avgStars.toFixed(1)}` : '';
-    lines.push(
-      `${rank} **${name}** — 🎫 ${r.claims} claimed, 🔒 ${r.closes} closed | ⚡ avg first response: ${fmtDuration(r.avgResponseSeconds)}${stars}`
-    );
+    const line = `${rank} **${name}** — 🎫 ${r.claims} claimed, 🔒 ${r.closes} closed | ⚡ avg first response: ${fmtDuration(r.avgResponseSeconds)}${stars}`;
+    if (user) {
+      container.addSection(line, new ThumbnailBuilder().setURL(user.displayAvatarURL({ size: 64 })));
+    } else {
+      container.addLine(line);
+    }
+  }
+  if (rows.length > shown.length) {
+    container.addLine(`*+ ${rows.length - shown.length} more not shown.*`);
   }
 
-  const embed = brandEmbed()
-    .setTitle('📊 Ticket Leaderboard')
-    .setDescription(lines.join('\n'))
-    .addFields(
-      { name: 'Period', value: PERIOD_LABELS[period], inline: true },
-      { name: 'Sorted by', value: sort === 'response' ? 'Fastest first response' : 'Tickets handled', inline: true }
-    );
-
-  await interaction.editReply({ embeds: [embed] });
+  await interaction.editReply({ components: [container], flags: MessageFlags.IsComponentsV2 });
 }
 
 // ---------- /staffstats (higher-ups only) ----------
@@ -150,24 +168,24 @@ async function staffStatsCommand(interaction) {
   const all = stats.perStaff('all').get(target.id);
   const weekly = stats.perStaff('week').get(target.id);
 
-  const embed = brandEmbed()
+  // This whole card is about one person, so "All time" pairs with their
+  // avatar as a real Section instead of just another bold-text field.
+  const container = brandContainer()
     .setTitle(`📋 Staff stats — ${target.username}`)
-    .addFields(
-      {
-        name: 'All time',
-        value: all
-          ? `🎫 ${all.claims} claimed | 🔒 ${all.closes} closed | ⚡ avg response: ${fmtDuration(all.avgResponseSeconds)} | ⭐ ${all.avgStars !== null ? `${all.avgStars.toFixed(1)} (${all.ratings} ratings)` : 'no ratings'}`
-          : 'No activity recorded.',
-      },
-      {
-        name: 'Last 7 days',
-        value: weekly
-          ? `🎫 ${weekly.claims} claimed | 🔒 ${weekly.closes} closed | ⚡ avg response: ${fmtDuration(weekly.avgResponseSeconds)}`
-          : 'No activity recorded.',
-      }
-    );
+    .addSection(
+      all
+        ? `**All time**\n🎫 ${all.claims} claimed | 🔒 ${all.closes} closed | ⚡ avg response: ${fmtDuration(all.avgResponseSeconds)} | ⭐ ${all.avgStars !== null ? `${all.avgStars.toFixed(1)} (${all.ratings} ratings)` : 'no ratings'}`
+        : '**All time**\nNo activity recorded.',
+      new ThumbnailBuilder().setURL(target.displayAvatarURL({ size: 64 }))
+    )
+    .addLine(
+      weekly
+        ? `**Last 7 days**\n🎫 ${weekly.claims} claimed | 🔒 ${weekly.closes} closed | ⚡ avg response: ${fmtDuration(weekly.avgResponseSeconds)}`
+        : '**Last 7 days**\nNo activity recorded.'
+    )
+    .addSeparator();
 
-  // Bad reviews (1-2 stars) with feedback text
+  // Bad reviews (1-2 stars) with feedback text — its own group below the separator.
   const badReviews = stats.ratingsForStaff(target.id, 2).slice(-10).reverse();
   if (badReviews.length) {
     const lines = badReviews.map((r) => {
@@ -175,12 +193,12 @@ async function staffStatsCommand(interaction) {
       const feedback = r.feedback ? `"${r.feedback.slice(0, 150)}"` : '*no comment left*';
       return `${'⭐'.repeat(r.stars)} — ticket #${r.ticketNumber} (${date})\n> ${feedback}`;
     });
-    embed.addFields({ name: `⚠️ Bad reviews (${badReviews.length} shown)`, value: lines.join('\n').slice(0, 1024) });
+    container.addLine(`**⚠️ Bad reviews (${badReviews.length} shown)**\n` + lines.join('\n').slice(0, 1024));
   } else {
-    embed.addFields({ name: '⚠️ Bad reviews', value: 'None — clean record! 🎉' });
+    container.addLine('**⚠️ Bad reviews**\nNone — clean record! 🎉');
   }
 
-  await interaction.editReply({ embeds: [embed] });
+  await interaction.editReply({ components: [container], flags: MessageFlags.IsComponentsV2 });
 }
 
 // ---------- /ticketban & /ticketunban ----------
@@ -205,11 +223,11 @@ async function ticketBanCommand(interaction) {
     at: new Date().toISOString(),
   });
 
-  const embed = brandEmbed(COLORS.red)
+  const container = brandContainer(COLORS.red)
     .setTitle('🚫 Ticket ban')
     .setDescription(M.ban.banned(userLabel(interaction.member), `${target.username} (${target.id})`, reason));
-  await interaction.reply({ embeds: [embed] });
-  await sendLog(interaction.guild, embed);
+  await interaction.reply({ components: [container], flags: MessageFlags.IsComponentsV2 });
+  await sendLog(interaction.guild, container);
 }
 
 async function ticketUnbanCommand(interaction) {
@@ -223,11 +241,11 @@ async function ticketUnbanCommand(interaction) {
     return ephemeral(interaction, `${target.username} is not ticket-banned.`);
   }
 
-  const embed = brandEmbed(COLORS.green)
+  const container = brandContainer(COLORS.green)
     .setTitle('✅ Ticket unban')
     .setDescription(M.ban.unbanned(userLabel(interaction.member), `${target.username} (${target.id})`, reason));
-  await interaction.reply({ embeds: [embed] });
-  await sendLog(interaction.guild, embed);
+  await interaction.reply({ components: [container], flags: MessageFlags.IsComponentsV2 });
+  await sendLog(interaction.guild, container);
 }
 
 // ---------- /history ----------
@@ -241,19 +259,22 @@ async function historyCommand(interaction) {
   const target = interaction.options.getUser('user', true);
   await interaction.deferReply();
 
-  const embed = brandEmbed().setTitle(`📜 Ticket history — ${target.username}`);
-
   const ban = store.getBan(target.id);
-  embed.addFields({
-    name: 'Ticket ban',
-    value: ban
-      ? `🚫 **BANNED** — Reason: ${ban.reason}\nBy ${ban.byLabel} on ${new Date(ban.at).toISOString().slice(0, 10)}`
-      : '✅ Not banned',
-  });
+  // Ban status pairs with the target's avatar as a real Section (this whole
+  // card is about them), separated from the ticket list below.
+  const container = brandContainer()
+    .setTitle(`📜 Ticket history — ${target.username}`)
+    .addSection(
+      ban
+        ? `**Ticket ban**\n🚫 **BANNED** — Reason: ${ban.reason}\nBy ${ban.byLabel} on ${new Date(ban.at).toISOString().slice(0, 10)}`
+        : '**Ticket ban**\n✅ Not banned',
+      new ThumbnailBuilder().setURL(target.displayAvatarURL({ size: 64 }))
+    )
+    .addSeparator();
 
   const history = store.historyByUser(target.id);
   if (!history.length) {
-    embed.addFields({ name: 'Tickets', value: 'This user has never opened a ticket.' });
+    container.addLine('**Tickets**\nThis user has never opened a ticket.');
   } else {
     const lines = history.slice(0, 10).map((t) => {
       const opened = t.createdAt ? new Date(t.createdAt).toISOString().slice(0, 10) : '?';
@@ -262,13 +283,10 @@ async function historyCommand(interaction) {
       const closeReason = t.closeReason ? ` | close reason: ${t.closeReason.slice(0, 60)}` : '';
       return `**#${String(t.number).padStart(4, '0')}** (${t.type}) — ${status} | opened ${opened}${claimed}${closeReason}`;
     });
-    embed.addFields({
-      name: `Tickets (${history.length} total, newest first)`,
-      value: lines.join('\n').slice(0, 1024),
-    });
+    container.addLine(`**Tickets (${history.length} total, newest first)**\n` + lines.join('\n').slice(0, 1024));
   }
 
-  await interaction.editReply({ embeds: [embed] });
+  await interaction.editReply({ components: [container], flags: MessageFlags.IsComponentsV2 });
 }
 
 // ---------- /setup — one command, a dropdown menu drives everything ----------
@@ -295,6 +313,7 @@ function fmtId(id, prefix) {
 const MENU_OPTIONS = [
   { value: 'show', label: 'Show configuration', description: 'View all current settings + health check', emoji: '📋' },
   { value: 'branding', label: 'Branding', description: 'Bot display name + logo image shown in embeds', emoji: '🎨' },
+  { value: 'colorscheme', label: 'Color scheme', description: 'Pick the accent color for all bot messages', emoji: '🎨' },
   { value: 'channel:transcripts', label: 'Transcript channel', description: 'Where closed-ticket transcripts are posted', emoji: '📄' },
   { value: 'channel:logs', label: 'Log channel', description: 'Where all ticket events are logged', emoji: '📝' },
   { value: 'channel:stats', label: 'Stats channel', description: 'Where /stats can be used', emoji: '📊' },
@@ -315,10 +334,9 @@ function mainMenuPayload() {
     .setCustomId('setup:menu')
     .setPlaceholder('Choose what to configure...')
     .addOptions(options);
-  return {
-    embeds: [brandEmbed().setTitle('⚙️ Bot Setup').setDescription('Pick a setting below to view or change it.')],
-    components: [new ActionRowBuilder().addComponents(menu)],
-  };
+  const container = brandContainer().setTitle('⚙️ Bot Setup').setDescription('Pick a setting below to view or change it.');
+  container.addActionRowComponents(new ActionRowBuilder().addComponents(menu));
+  return { components: [container], flags: MessageFlags.IsComponentsV2 };
 }
 
 function backRow() {
@@ -328,33 +346,50 @@ function backRow() {
 }
 
 function confirmPayload(summary) {
-  return {
-    embeds: [brandEmbed(COLORS.green).setTitle('⚙️ Configuration updated').setDescription(summary)],
-    components: [backRow()],
-  };
+  const container = brandContainer(COLORS.green).setTitle('⚙️ Configuration updated').setDescription(summary);
+  container.addActionRowComponents(backRow());
+  return { components: [container], flags: MessageFlags.IsComponentsV2 };
 }
 
 async function logSettingChange(guild, member, summary) {
   await sendLog(
     guild,
-    brandEmbed().setTitle('⚙️ Configuration changed').setDescription(`**${userLabel(member)}**: ${summary}`)
+    brandContainer().setTitle('⚙️ Configuration changed').setDescription(`**${userLabel(member)}**: ${summary}`)
   );
 }
 
-function buildShowEmbed(guild) {
+/**
+ * One giant stacked field block doesn't read like real settings — split into
+ * a small container per category instead, each with its own title (and the
+ * health check gets its own accent color). Discord allows multiple top-level
+ * containers in one message, so this is still a single /setup screen.
+ */
+function buildShowContainers(guild) {
   const roleList = (ids) => (ids.length ? ids.map((id) => `<@&${id}>`).join(', ') : '*none set*');
   const issues = checkSetupIssues(guild);
-  return brandEmbed()
-    .setTitle('⚙️ Bot configuration')
-    .setDescription('Tickets are created as top-level channels (no category).')
+
+  const branding = brandContainer()
+    .setTitle('🎨 Branding')
     .addFields(
       { name: 'Bot name', value: M.BRAND.name, inline: true },
-      { name: 'Embed image', value: config.brandImageUrl ? config.brandImageUrl : '*none set*', inline: true },
+      { name: 'Color scheme', value: config.colorScheme, inline: true },
+      { name: 'Embed image', value: config.brandImageUrl ? config.brandImageUrl : '*none set*', inline: true }
+    );
+
+  const channels = brandContainer()
+    .setTitle('📡 Channels')
+    .setDescription('Tickets are created as top-level channels (no category).')
+    .addFields(
       { name: 'Transcript channel', value: fmtId(config.transcriptChannelId, '<#'), inline: true },
       { name: 'Log channel', value: fmtId(config.logChannelId, '<#'), inline: true },
       { name: 'Stats channel', value: fmtId(config.statsChannelId, '<#'), inline: true },
       { name: 'Staff-stats channel', value: fmtId(config.staffStatsChannelId, '<#'), inline: true },
-      { name: 'Staff threads channel', value: fmtId(config.staffThreadChannelId, '<#'), inline: true },
+      { name: 'Staff threads channel', value: fmtId(config.staffThreadChannelId, '<#'), inline: true }
+    );
+
+  const roles = brandContainer()
+    .setTitle('👥 Roles & Access')
+    .addFields(
       { name: 'Staff team role', value: fmtId(config.staffTeamRoleId, '<@&'), inline: true },
       { name: 'Staff roles', value: roleList(config.staffRoleIds), inline: true },
       { name: 'Higher-up roles', value: roleList(config.higherUpRoleIds), inline: true },
@@ -364,21 +399,30 @@ function buildShowEmbed(guild) {
           typeof config.adminUserId === 'string' && config.adminUserId.length
             ? `<@${config.adminUserId}>\n*set in config.js only, not changeable here*`
             : '⚠️ *not set — nobody can use /setup or /test until `adminUserId` is set in config.js*',
-      },
-      { name: 'Panel cooldown', value: `${config.panelCooldownSeconds}s`, inline: true },
-      { name: 'Escalation after', value: `${config.escalationMinutes} min`, inline: true },
-      {
-        name: issues.length ? '⚠️ Issues' : '✅ Health check',
-        value: issues.length ? issues.map((i) => `• ${i}`).join('\n').slice(0, 1024) : 'No problems detected.',
       }
     );
+
+  const timing = brandContainer()
+    .setTitle('⏱️ Timing')
+    .addFields(
+      { name: 'Panel cooldown', value: `${config.panelCooldownSeconds}s`, inline: true },
+      { name: 'Escalation after', value: `${config.escalationMinutes} min`, inline: true }
+    );
+
+  const health = brandContainer(issues.length ? COLORS.red : COLORS.green)
+    .setTitle(issues.length ? '⚠️ Issues' : '✅ Health check')
+    .setDescription(issues.length ? issues.map((i) => `• ${i}`).join('\n').slice(0, 1024) : 'No problems detected.')
+    .addFooter();
+
+  return [branding, channels, roles, timing, health];
 }
 
 async function setupCommand(interaction) {
   if (!isAdmin(interaction.user.id)) {
     return ephemeral(interaction, 'You are not authorized to use /setup. (Set who can via `adminUserId` in config.js.)');
   }
-  await interaction.reply({ ...mainMenuPayload(), flags: MessageFlags.Ephemeral });
+  const payload = mainMenuPayload();
+  await interaction.reply({ ...payload, flags: payload.flags | MessageFlags.Ephemeral });
 }
 
 async function setupReopen(interaction) {
@@ -390,7 +434,9 @@ async function setupMenuSelect(interaction) {
   const value = interaction.values[0];
 
   if (value === 'show') {
-    return interaction.update({ embeds: [buildShowEmbed(interaction.guild)], components: [backRow()] });
+    const containers = buildShowContainers(interaction.guild);
+    containers[containers.length - 1].addActionRowComponents(backRow());
+    return interaction.update({ components: containers, flags: MessageFlags.IsComponentsV2 });
   }
 
   if (value === 'branding') {
@@ -416,6 +462,24 @@ async function setupMenuSelect(interaction) {
     return interaction.showModal(modal);
   }
 
+  if (value === 'colorscheme') {
+    const options = Object.keys(M.PALETTES).map((key) =>
+      new StringSelectMenuOptionBuilder()
+        .setLabel(key.charAt(0).toUpperCase() + key.slice(1))
+        .setValue(key)
+        .setDefault(key === config.colorScheme)
+    );
+    const select = new StringSelectMenuBuilder()
+      .setCustomId('setup:pick:colorscheme')
+      .setPlaceholder('Choose a color scheme...')
+      .addOptions(options);
+    const colorContainer = brandContainer()
+      .setTitle('🎨 Color scheme')
+      .setDescription('Pick the accent color used across every message the bot sends. Success/error/warning colors stay the same regardless.');
+    colorContainer.addActionRowComponents(new ActionRowBuilder().addComponents(select), backRow());
+    return interaction.update({ components: [colorContainer], flags: MessageFlags.IsComponentsV2 });
+  }
+
   if (value.startsWith('channel:')) {
     const key = value.split(':')[1];
     const select = new ChannelSelectMenuBuilder()
@@ -426,10 +490,9 @@ async function setupMenuSelect(interaction) {
       .setMaxValues(1);
     const currentId = config[CHANNEL_KEYS[key]];
     if (currentId && /^\d+$/.test(currentId)) select.setDefaultChannels(currentId);
-    return interaction.update({
-      embeds: [brandEmbed().setTitle(`📄 ${CHANNEL_LABELS[key]}`).setDescription('Pick the channel below.')],
-      components: [new ActionRowBuilder().addComponents(select), backRow()],
-    });
+    const channelContainer = brandContainer().setTitle(`📄 ${CHANNEL_LABELS[key]}`).setDescription('Pick the channel below.');
+    channelContainer.addActionRowComponents(new ActionRowBuilder().addComponents(select), backRow());
+    return interaction.update({ components: [channelContainer], flags: MessageFlags.IsComponentsV2 });
   }
 
   if (value === 'staffteam') {
@@ -439,10 +502,11 @@ async function setupMenuSelect(interaction) {
       .setMinValues(1)
       .setMaxValues(1);
     if (config.staffTeamRoleId) select.setDefaultRoles(config.staffTeamRoleId);
-    return interaction.update({
-      embeds: [brandEmbed().setTitle('👥 Staff team role').setDescription('This role gets ticket access and creation pings.')],
-      components: [new ActionRowBuilder().addComponents(select), backRow()],
-    });
+    const staffTeamContainer = brandContainer()
+      .setTitle('👥 Staff team role')
+      .setDescription('This role gets ticket access and creation pings.');
+    staffTeamContainer.addActionRowComponents(new ActionRowBuilder().addComponents(select), backRow());
+    return interaction.update({ components: [staffTeamContainer], flags: MessageFlags.IsComponentsV2 });
   }
 
   if (value === 'staffroles' || value === 'higherup') {
@@ -454,14 +518,11 @@ async function setupMenuSelect(interaction) {
       .setMinValues(0)
       .setMaxValues(25);
     if (current.length) select.setDefaultRoles(...current);
-    return interaction.update({
-      embeds: [
-        brandEmbed()
-          .setTitle(isHigher ? '⭐ Higher-up roles' : '🛡️ Basic staff roles')
-          .setDescription('Select every role that should count — this replaces the current list.'),
-      ],
-      components: [new ActionRowBuilder().addComponents(select), backRow()],
-    });
+    const rolesContainer = brandContainer()
+      .setTitle(isHigher ? '⭐ Higher-up roles' : '🛡️ Basic staff roles')
+      .setDescription('Select every role that should count — this replaces the current list.');
+    rolesContainer.addActionRowComponents(new ActionRowBuilder().addComponents(select), backRow());
+    return interaction.update({ components: [rolesContainer], flags: MessageFlags.IsComponentsV2 });
   }
 
   if (value === 'cooldown' || value === 'escalation') {
@@ -485,6 +546,14 @@ async function setupChannelPick(interaction) {
   const channel = interaction.channels.first();
   config.setSetting(CHANNEL_KEYS[key], channel.id);
   const summary = `The **${CHANNEL_LABELS[key]}** is now <#${channel.id}>.`;
+  await interaction.update(confirmPayload(summary));
+  await logSettingChange(interaction.guild, interaction.member, summary);
+}
+
+async function setupColorSchemePick(interaction) {
+  const scheme = interaction.values[0];
+  config.setSetting('colorScheme', scheme);
+  const summary = `Color scheme set to **${scheme}**.`;
   await interaction.update(confirmPayload(summary));
   await logSettingChange(interaction.guild, interaction.member, summary);
 }
@@ -585,16 +654,11 @@ async function testCommand(interaction) {
       new ButtonBuilder().setCustomId('test:p2').setLabel(M.panel.websiteButton).setEmoji('🌐').setStyle(ButtonStyle.Success)
     )
   );
-  const introRow = disabled(
+  // The intro card's Claim button is a Section accessory now, not part of a
+  // row — only Close (unrelated to any one line) stays a standalone row.
+  const closeRow = disabled(
     new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId('test:c1').setLabel('Claim Ticket').setEmoji('🙋').setStyle(ButtonStyle.Success),
       new ButtonBuilder().setCustomId('test:c2').setLabel('Close Ticket').setEmoji('🔒').setStyle(ButtonStyle.Danger)
-    )
-  );
-  const controlsRow = disabled(
-    new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId('test:o1').setLabel('Reopen').setEmoji('🔓').setStyle(ButtonStyle.Secondary),
-      new ButtonBuilder().setCustomId('test:o2').setLabel('Delete').setEmoji('🗑️').setStyle(ButtonStyle.Danger)
     )
   );
   const ratingRow = disabled(
@@ -609,90 +673,160 @@ async function testCommand(interaction) {
   );
 
   const snippets = (title, entries) =>
-    brandEmbed()
+    brandContainer()
       .setTitle(title)
       .addFields(entries.map(([n, v]) => ({ name: n, value: String(v).slice(0, 1024) })));
 
+  const avatarURLSample = interaction.user.displayAvatarURL({ size: 64 });
+
+  // Real Sections: "Opened by" pairs with the opener's avatar, "Status" with
+  // the (disabled, sample) Claim button — same shape as the real intro card.
+  const introCard = brandContainer()
+    .setTitle(M.ticket.welcomeTitle('discord', num))
+    .setDescription(M.ticket.welcomeDescription(label))
+    .addSection(`**Opened by**\n${label}`, new ThumbnailBuilder().setURL(avatarURLSample))
+    .addSection(
+      '**Status**\n🔓 Unclaimed',
+      new ButtonBuilder().setCustomId('test:c1').setLabel('Claim Ticket').setEmoji('🙋').setStyle(ButtonStyle.Success).setDisabled(true)
+    )
+    .addLine(`**Reason**\n${reason}`)
+    .addSeparator()
+    .addFooter();
+
+  // Reopen/Delete are folded straight into the "Ticket closed" card now,
+  // instead of a separate "Ticket controls" message underneath it.
+  const closedCard = brandContainer(COLORS.red).setTitle('🔒 Ticket closed').setDescription(M.close.closed('closed-0001', label, reason));
+  closedCard.addActionRowComponents(
+    disabled(
+      new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId('test:o1').setLabel('Reopen').setEmoji('🔓').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('test:o2').setLabel('Delete').setEmoji('🗑️').setStyle(ButtonStyle.Danger)
+      )
+    )
+  );
+
+  // Rating prompt is a real branded card with the 5-star row folded in now,
+  // not bare content next to a component array.
+  const ratingCard = brandContainer().setDescription(M.feedback.dmPrompt(name));
+  ratingCard.addActionRowComponents(ratingRow);
+
+  // Same "who" / "what" grouping (separator, not a 6-field stack) as the real transcript summary.
+  const transcriptCard = brandContainer(COLORS.red)
+    .setTitle('📄 Transcript — closed-0001')
+    .addLine(`**Opened by**\n${label}\n\n**Claimed by**\n${label}\n\n**Closed by**\n${label}`)
+    .addSeparator()
+    .addLine(`**Type**\nDiscord Support\n\n**Reason**\n${reason}\n\n**Messages**\n42`);
+
+  // Same per-row Section + avatar thumbnail as the real /stats leaderboard.
+  const leaderboardCard = brandContainer()
+    .setTitle('📊 Ticket Leaderboard')
+    .setDescription('**Period:** Last 7 days • **Sorted by:** Tickets handled')
+    .addSeparator()
+    .addSection(
+      `🥇 **${interaction.user.username}** — 🎫 12 claimed, 🔒 10 closed | ⚡ avg first response: 3m 42s | ⭐ 4.8`,
+      new ThumbnailBuilder().setURL(avatarURLSample)
+    );
+
+  // Same avatar-Section + separator-grouped bad reviews as the real /staffstats.
+  const staffStatsCard = brandContainer()
+    .setTitle(`📋 Staff stats — ${interaction.user.username}`)
+    .addSection(
+      '**All time**\n🎫 12 claimed | 🔒 10 closed | ⚡ avg response: 3m 42s | ⭐ 4.8 (6 ratings)',
+      new ThumbnailBuilder().setURL(avatarURLSample)
+    )
+    .addLine('**Last 7 days**\n🎫 5 claimed | 🔒 4 closed | ⚡ avg response: 2m 58s')
+    .addSeparator()
+    .addLine('**⚠️ Bad reviews (1 shown)**\n⭐⭐ — ticket #0007 (2026-07-01)\n> "Took too long to respond"');
+
+  // Same avatar-Section + separator-grouped ticket list as the real /history.
+  const historyCard = brandContainer()
+    .setTitle(`📜 Ticket history — ${interaction.user.username}`)
+    .addSection('**Ticket ban**\n✅ Not banned', new ThumbnailBuilder().setURL(avatarURLSample))
+    .addSeparator()
+    .addLine(
+      `**Tickets (2 total, newest first)**\n**#${num}** (discord) — 🔒 Closed | opened 2026-07-10 | handled by Staff | close reason: resolved`
+    );
+
+  // Each section becomes one message: an optional header TextDisplay, plus
+  // brandContainer() cards, plus any preview button rows (folded into the last
+  // card, same spot classic embeds+components used to render). Discord caps a
+  // single message at 40 total components (nested ones included), so the three
+  // sections with several cards each are split into two sends apiece to stay
+  // under it — same content, same order, just spread across an extra message.
   const sections = [
     {
       content: '## 🧪 /test — 1. Panel & ticket creation',
-      embeds: [
-        brandEmbed().setTitle(M.panel.title).setDescription(M.panel.description),
-        brandEmbed()
-          .setTitle(M.ticket.welcomeTitle('discord', num))
-          .setDescription(M.ticket.welcomeDescription(label))
-          .addFields(
-            { name: 'Opened by', value: label, inline: true },
-            { name: 'Status', value: '🔓 Unclaimed', inline: true },
-            { name: 'Reason', value: reason }
-          ),
-        brandEmbed().setDescription(M.thread.linkedInTicket(interaction.channelId)),
-        brandEmbed()
+      containers: [
+        brandContainer().setTitle(M.panel.title).setDescription(M.panel.description).addSeparator().addFooter(),
+        introCard,
+        brandContainer().setDescription(M.thread.linkedInTicket(interaction.channelId)),
+        brandContainer()
           .setTitle(M.thread.introTitle(name))
           .setDescription(M.thread.introDescription(interaction.channelId, label))
-          .addFields({ name: 'Reason', value: reason }),
-        brandEmbed(COLORS.green)
+          .addLine(`**Reason**\n${reason}`),
+        brandContainer(COLORS.green)
           .setTitle('🎫 Ticket opened')
           .setDescription(`**${name}** (discord support) opened by ${label} — <#${interaction.channelId}>`),
       ],
-      components: [panelRow, introRow],
+      rows: [panelRow, closeRow],
     },
     {
-      content: '## 🧪 2. Claiming & management',
-      embeds: [
-        brandEmbed(COLORS.green).setTitle('🙋 Ticket claimed').setDescription(M.ticket.claimed(name, label)),
-        brandEmbed(COLORS.yellow).setTitle('🔓 Ticket unlocked').setDescription(M.ticket.unlocked(label, name)),
-        brandEmbed(COLORS.green).setTitle('🔁 Ticket transferred').setDescription(M.ticket.transferred(label, label, name)),
-        brandEmbed(COLORS.yellow).setTitle('⏰ Ticket auto-unclaimed').setDescription(M.ticket.autoUnclaimed(label, 20)),
-        brandEmbed(COLORS.red)
+      content: '## 🧪 2. Claiming & management (1/2)',
+      containers: [
+        brandContainer(COLORS.green).setTitle('🙋 Ticket claimed').setDescription(M.ticket.claimed(name, label)),
+        brandContainer(COLORS.yellow).setTitle('🔓 Ticket unlocked').setDescription(M.ticket.unlocked(label, name)),
+        brandContainer(COLORS.green).setTitle('🔁 Ticket transferred').setDescription(M.ticket.transferred(label, label, name)),
+        brandContainer(COLORS.yellow).setTitle('⏰ Ticket auto-unclaimed').setDescription(M.ticket.autoUnclaimed(label, 20)),
+      ],
+    },
+    {
+      content: '## 🧪 2. Claiming & management (2/2)',
+      containers: [
+        brandContainer(COLORS.red)
           .setTitle('🚨 Ticket escalated')
           .setDescription(`**${name}** needs attention: No staff member has claimed or responded to this ticket for **${config.escalationMinutes} minutes**.`),
-        brandEmbed().setTitle('✏️ Ticket renamed').setDescription(M.ticket.renamed(label, name, 'ticket-login-issue')),
-        brandEmbed(COLORS.green).setTitle('➕ Added to ticket').setDescription(M.ticket.added(label, label, name)),
-        brandEmbed(COLORS.red).setTitle('➖ Removed from ticket').setDescription(M.ticket.removed(label, '@Some Role (role)', name)),
+        brandContainer().setTitle('✏️ Ticket renamed').setDescription(M.ticket.renamed(label, name, 'ticket-login-issue')),
+        brandContainer(COLORS.green).setTitle('➕ Added to ticket').setDescription(M.ticket.added(label, label, name)),
+        brandContainer(COLORS.red).setTitle('➖ Removed from ticket').setDescription(M.ticket.removed(label, '@Some Role (role)', name)),
       ],
     },
     {
-      content: '## 🧪 3. Closing, deleting, reopening',
-      embeds: [
-        brandEmbed(COLORS.yellow).setTitle('🔒 Ticket closing in 5 seconds').setDescription(M.close.closingCountdown(label, reason)),
-        brandEmbed(COLORS.yellow).setTitle('⏰ Ticket close scheduled').setDescription(M.close.scheduled(label, unixTs, reason)),
-        brandEmbed(COLORS.red).setTitle('🔒 Ticket closed').setDescription(M.close.closed('closed-0001', label, reason)),
-        brandEmbed(COLORS.red).setTitle('🗑️ Ticket deleting in 5 seconds').setDescription(M.close.deletingCountdown(label, reason)),
-        brandEmbed(COLORS.green).setTitle('✅ Cancelled').setDescription(M.close.cancelled('Closing', name, label)),
-        brandEmbed(COLORS.green).setTitle('✅ Scheduled close cancelled').setDescription(M.close.cancelled('Scheduled closing', name, label)),
-        brandEmbed(COLORS.green).setTitle('🔓 Ticket reopened').setDescription(M.close.reopened(name, label)),
-        brandEmbed(COLORS.red).setTitle('🗑️ Ticket deleted').setDescription(`**closed-0001** was deleted by ${label}. Reason: ${reason}`),
+      content: '## 🧪 3. Closing, deleting, reopening (1/2)',
+      containers: [
+        brandContainer(COLORS.yellow).setTitle('🔒 Ticket closing in 5 seconds').setDescription(M.close.closingCountdown(label, reason)),
+        brandContainer(COLORS.yellow).setTitle('⏰ Ticket close scheduled').setDescription(M.close.scheduled(label, unixTs, reason)),
+        closedCard,
+        brandContainer(COLORS.red).setTitle('🗑️ Ticket deleting in 5 seconds').setDescription(M.close.deletingCountdown(label, reason)),
       ],
-      components: [controlsRow],
+    },
+    {
+      content: '## 🧪 3. Closing, deleting, reopening (2/2)',
+      containers: [
+        brandContainer(COLORS.green).setTitle('✅ Cancelled').setDescription(M.close.cancelled('Closing', name, label)),
+        brandContainer(COLORS.green).setTitle('✅ Scheduled close cancelled').setDescription(M.close.cancelled('Scheduled closing', name, label)),
+        brandContainer(COLORS.green).setTitle('🔓 Ticket reopened').setDescription(M.close.reopened(name, label)),
+        brandContainer(COLORS.red).setTitle('🗑️ Ticket deleted').setDescription(`**closed-0001** was deleted by ${label}. Reason: ${reason}`),
+      ],
     },
     {
       content: '## 🧪 4. Staff thread notes',
-      embeds: [
-        brandEmbed().setDescription(M.thread.closed(name)),
-        brandEmbed().setDescription(M.thread.reopened(name)),
-        brandEmbed().setDescription(M.thread.deleted(name)),
+      containers: [
+        brandContainer().setDescription(M.thread.closed(name)),
+        brandContainer().setDescription(M.thread.reopened(name)),
+        brandContainer().setDescription(M.thread.deleted(name)),
       ],
     },
     {
-      content: `## 🧪 5. Transcript & rating\n**Rating DM prompt:**\n${M.feedback.dmPrompt(name)}`,
-      embeds: [
-        brandEmbed(COLORS.red)
-          .setTitle(`📄 Transcript — closed-0001`)
-          .addFields(
-            { name: 'Type', value: 'Discord Support', inline: true },
-            { name: 'Opened by', value: label, inline: true },
-            { name: 'Claimed by', value: label, inline: true },
-            { name: 'Closed by', value: label, inline: true },
-            { name: 'Reason', value: reason, inline: true },
-            { name: 'Messages', value: '42', inline: true }
-          ),
-        brandEmbed(COLORS.green)
+      content: '## 🧪 5. Transcript & rating',
+      containers: [
+        transcriptCard,
+        brandContainer(COLORS.green)
           .setTitle('⭐ Ticket rating — 5/5')
           .setDescription(`Ticket **#${num}** rated **5 ⭐** by ${label}.\nStaff: ${label}\nFeedback: "Great support, thank you!"`),
-        brandEmbed(COLORS.yellow)
+        brandContainer(COLORS.yellow)
           .setTitle('⚠️ Could not DM rating prompt')
           .setDescription(`Could not DM the rating prompt for **${name}** to ${label} — they likely have DMs disabled. It was posted in the ticket channel instead (read-only for them).`),
+        ratingCard,
         snippets('💬 Rating text snippets', [
           ['Thanks', M.feedback.thanks(5)],
           ['Already rated', M.feedback.alreadyRated],
@@ -700,13 +834,12 @@ async function testCommand(interaction) {
           ['DM-failed fallback', M.feedback.dmFailedFallback(name)],
         ]),
       ],
-      components: [ratingRow],
     },
     {
       content: '## 🧪 6. Bans & error texts',
-      embeds: [
-        brandEmbed(COLORS.red).setTitle('🚫 Ticket ban').setDescription(M.ban.banned(label, label, 'Spamming tickets')),
-        brandEmbed(COLORS.green).setTitle('✅ Ticket unban').setDescription(M.ban.unbanned(label, label, 'Appealed successfully')),
+      containers: [
+        brandContainer(COLORS.red).setTitle('🚫 Ticket ban').setDescription(M.ban.banned(label, label, 'Spamming tickets')),
+        brandContainer(COLORS.green).setTitle('✅ Ticket unban').setDescription(M.ban.unbanned(label, label, 'Appealed successfully')),
         snippets('💬 Error / notice snippets', [
           ['Ban rejected', M.ban.rejected('Spamming tickets')],
           ['Not a ticket channel', M.errors.notTicket],
@@ -720,35 +853,23 @@ async function testCommand(interaction) {
       ],
     },
     {
-      content: '## 🧪 7. Admin & alerts',
-      embeds: [
-        brandEmbed(COLORS.green).setTitle('⚙️ Configuration updated').setDescription('The **logs** channel is now <#123456789>. *(sample)*'),
-        brandEmbed().setTitle('⚙️ Configuration changed').setDescription(`**${label}**: Panel cooldown set to **60s**. *(sample)*`),
-        brandEmbed(COLORS.red).setTitle('⚠️ Bot setup issues detected').setDescription('• Missing permission: **ManageChannels** *(sample)*\n• No transcript channel configured — use `/setup`.'),
-        brandEmbed(COLORS.red).setTitle('⚠️ Ticket creation failed').setDescription(`Could not create a ticket channel for ${label}.\nError: \`Missing Permissions\` *(sample)*`),
-        brandEmbed(COLORS.yellow).setTitle('⚠️ Staff thread creation failed').setDescription(`Could not create the staff thread for **${name}**: \`Missing Permissions\` *(sample)*`),
-        brandEmbed()
-          .setTitle('📊 Ticket Leaderboard')
-          .setDescription(`🥇 **${interaction.user.username}** — 🎫 12 claimed, 🔒 10 closed | ⚡ avg first response: 3m 42s | ⭐ 4.8`)
-          .addFields({ name: 'Period', value: 'Last 7 days', inline: true }, { name: 'Sorted by', value: 'Tickets handled', inline: true }),
-        brandEmbed()
-          .setTitle(`📋 Staff stats — ${interaction.user.username}`)
-          .addFields(
-            { name: 'All time', value: '🎫 12 claimed | 🔒 10 closed | ⚡ avg response: 3m 42s | ⭐ 4.8 (6 ratings)' },
-            { name: '⚠️ Bad reviews (1 shown)', value: '⭐⭐ — ticket #0007 (2026-07-01)\n> "Took too long to respond"' }
-          ),
-        brandEmbed()
-          .setTitle(`📜 Ticket history — ${interaction.user.username}`)
-          .addFields(
-            { name: 'Ticket ban', value: '✅ Not banned' },
-            { name: 'Tickets (2 total, newest first)', value: `**#${num}** (discord) — 🔒 Closed | opened 2026-07-10 | handled by Staff | close reason: resolved` }
-          ),
+      content: '## 🧪 7. Admin & alerts (1/2)',
+      containers: [
+        brandContainer(COLORS.green).setTitle('⚙️ Configuration updated').setDescription('The **logs** channel is now <#123456789>. *(sample)*'),
+        brandContainer().setTitle('⚙️ Configuration changed').setDescription(`**${label}**: Panel cooldown set to **60s**. *(sample)*`),
+        brandContainer(COLORS.red).setTitle('⚠️ Bot setup issues detected').setDescription('• Missing permission: **ManageChannels** *(sample)*\n• No transcript channel configured — use `/setup`.'),
+        brandContainer(COLORS.red).setTitle('⚠️ Ticket creation failed').setDescription(`Could not create a ticket channel for ${label}.\nError: \`Missing Permissions\` *(sample)*`),
+        brandContainer(COLORS.yellow).setTitle('⚠️ Staff thread creation failed').setDescription(`Could not create the staff thread for **${name}**: \`Missing Permissions\` *(sample)*`),
       ],
     },
     {
+      content: '## 🧪 7. Admin & alerts (2/2)',
+      containers: [leaderboardCard, staffStatsCard, historyCard],
+    },
+    {
       content: '## 🧪 8. `/setup` menu (this is exactly what staff see — every option below is real)',
-      embeds: [],
-      components: [
+      containers: [],
+      rows: [
         new ActionRowBuilder().addComponents(
           new StringSelectMenuBuilder()
             .setCustomId('test:setupmenu')
@@ -762,16 +883,31 @@ async function testCommand(interaction) {
         ),
       ],
     },
+    {
+      // "Show configuration" is itself multiple small containers grouped by
+      // category in one message — demonstrated for real here (not sample data),
+      // since it's the most structurally novel pattern in this whole command.
+      content: '## 🧪 8b. `/setup` -> Show configuration (real data, multiple containers in one message)',
+      containers: buildShowContainers(interaction.guild),
+    },
   ];
 
   let sent = 0;
   for (const section of sections) {
-    await channel.send({
-      content: section.content,
-      embeds: section.embeds,
-      components: section.components ?? [],
-    });
-    sent += section.embeds.length;
+    const containers = section.containers ?? [];
+    const rows = section.rows ?? [];
+    // Buttons render below the cards, same spot as when they were a sibling
+    // `components:` array next to `embeds:` — folded into the last card here
+    // so it's one cohesive tree, unless the section has no cards at all (8).
+    if (containers.length && rows.length) {
+      containers[containers.length - 1].addActionRowComponents(...rows);
+    }
+    const topLevel = [];
+    if (section.content) topLevel.push(new TextDisplayBuilder().setContent(section.content));
+    topLevel.push(...containers);
+    if (!containers.length) topLevel.push(...rows);
+    await channel.send({ components: topLevel, flags: MessageFlags.IsComponentsV2 });
+    sent += containers.length;
   }
 
   // ---------- 9. Live demo: your real avatar embedded in a real generated transcript ----------
@@ -826,7 +962,7 @@ async function testCommand(interaction) {
   }
 
   // ---------- 10. Full feature list ----------
-  const featureList = brandEmbed()
+  const featureList = brandContainer()
     .setTitle(`📋 ${M.BRAND.name} — Feature List`)
     .addFields(
       {
@@ -881,8 +1017,17 @@ async function testCommand(interaction) {
         value:
           '• `/ticketban` / `/ticketunban`, `/history`, rank-checked `/add` / `/remove`\n' +
           '• `/reply` canned replies (ticket-only) — edit `src/messages.js` to add more\n' +
-          '• `/setup` — one dropdown-driven command for every setting, including **Branding** (bot name + embed image), with a health check\n' +
+          '• `/setup` — one dropdown-driven command for every setting, including **Branding** and **Color scheme**, with a health check\n' +
           '• `/test` (this command) — allowlisted preview of everything the bot can send',
+      },
+      {
+        name: '🧩 Components V2 UI',
+        value:
+          '• Every message is real Components V2 layout, not a bold-text stand-in for embeds\n' +
+          '• Status lines pair with their one related button as a Section accessory (Claim, the rating stars)\n' +
+          '• Leaderboard/history/stats rows pair with the relevant avatar as a Section thumbnail\n' +
+          '• `/setup` -> Show configuration is several small containers grouped by category, not one giant block\n' +
+          '• `colorScheme` picks the accent color everywhere; success/error/warning colors never change',
       },
       {
         name: '⚙️ Reliability',
@@ -893,11 +1038,11 @@ async function testCommand(interaction) {
       }
     );
 
-  await channel.send({ embeds: [featureList] });
+  await channel.send({ components: [featureList], flags: MessageFlags.IsComponentsV2 });
 
   await interaction.editReply({
     content:
-      `✅ Test complete — sent ${sections.length} sample messages (${sent} embeds, all buttons/menus disabled), ` +
+      `✅ Test complete — sent ${sections.length} sample messages (${sent} cards, all buttons/menus disabled), ` +
       'one real avatar-in-transcript demo, and a full feature list. Nothing here was saved as an actual ticket.',
   });
 }
@@ -960,7 +1105,7 @@ async function ratingModal(interaction) {
     const staffNote = staffId === 'none' ? 'Unclaimed ticket' : `Staff: <@${staffId}>`;
     await sendLog(
       guild,
-      brandEmbed(stars >= 4 ? COLORS.green : stars >= 3 ? COLORS.yellow : COLORS.red)
+      brandContainer(stars >= 4 ? COLORS.green : stars >= 3 ? COLORS.yellow : COLORS.red)
         .setTitle(`⭐ Ticket rating — ${stars}/5`)
         .setDescription(
           `Ticket **#${String(ticketNumber).padStart(4, '0')}** rated **${stars} ⭐** by <@${interaction.user.id}>.\n` +
@@ -979,6 +1124,7 @@ module.exports = {
   setupMenuSelect,
   setupChannelPick,
   setupRolePick,
+  setupColorSchemePick,
   setupModalSubmit,
   statsCommand,
   staffStatsCommand,

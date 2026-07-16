@@ -1,7 +1,13 @@
 const {
   ChannelType,
+  ComponentType,
   PermissionFlagsBits,
-  EmbedBuilder,
+  ContainerBuilder,
+  TextDisplayBuilder,
+  SeparatorBuilder,
+  SectionBuilder,
+  ThumbnailBuilder,
+  SeparatorSpacingSize,
   ActionRowBuilder,
   ButtonBuilder,
   ButtonStyle,
@@ -44,11 +50,111 @@ const channelLocked = (fn) => (interaction, ...args) =>
 
 const COLORS = M.COLORS;
 
-/** Branded embed factory — theme color + footer, and a logo thumbnail if one is configured. */
-function brandEmbed(color = COLORS.main) {
-  const embed = new EmbedBuilder().setColor(color).setFooter({ text: M.BRAND.footer }).setTimestamp();
-  if (config.brandImageUrl) embed.setThumbnail(config.brandImageUrl);
-  return embed;
+/**
+ * Components V2 building block used for every message the bot sends. Unlike
+ * the old EmbedBuilder-shaped shim, every method here appends real, distinct
+ * component types immediately (call order == render order — there's no more
+ * buffering trick), so call sites read as an actual layout: a title/description
+ * header, then whichever of addFields/addLine/addSection/addSeparator actually
+ * fits the data, then optionally addFooter() and/or an action row.
+ *
+ * - setTitle/setDescription: the header. Gets the brand logo as a thumbnail
+ *   (via a Section) if config.brandImageUrl is set — only the first of the two
+ *   calls picks it up, matching how a classic embed's thumbnail sat once at
+ *   the top regardless of how much text followed.
+ * - addFields: the old bold-label stacked block, kept for the handful of
+ *   places genuinely tabular key/value data still reads best that way.
+ * - addLine: one plain paragraph — for simple info with nothing to visually
+ *   separate it from.
+ * - addSection(lines, accessory): a real Components V2 "row" — one or more
+ *   text lines beside a single accessory (a ButtonBuilder for an action tied
+ *   to that specific line, or a ThumbnailBuilder for an associated user's
+ *   avatar). Discord requires an accessory on every Section, so this is only
+ *   used where one actually makes sense.
+ * - addSeparator: a visual break between logically distinct chunks.
+ * - addFooter: the small "-# {brand} support • timestamp" line — explicit
+ *   and opt-in (not automatic) since a single message can now contain
+ *   multiple containers, and repeating it on every one would be noise.
+ */
+class BrandContainer extends ContainerBuilder {
+  #thumbUsed = false;
+
+  constructor(color) {
+    super();
+    this.setAccentColor(color ?? COLORS.main);
+  }
+
+  setTitle(title) {
+    this.#emit(`# ${title}`);
+    return this;
+  }
+
+  setDescription(description) {
+    this.#emit(description);
+    return this;
+  }
+
+  addFields(...fields) {
+    const flat = fields.flat();
+    if (!flat.length) return this;
+    const text = flat.map((f) => `**${f.name}**\n${f.value}`).join('\n\n');
+    super.addTextDisplayComponents(new TextDisplayBuilder().setContent(text));
+    return this;
+  }
+
+  /** A plain paragraph — for content that needs no accessory or grouping. */
+  addLine(text) {
+    super.addTextDisplayComponents(new TextDisplayBuilder().setContent(text));
+    return this;
+  }
+
+  /** Content that must render above everything else in the message, like a ping. */
+  addLeadingText(text) {
+    return this.addLine(text);
+  }
+
+  /**
+   * A real Components V2 "row": one or more text lines beside a single
+   * accessory. Pass a ButtonBuilder for an action tied to that line, or a
+   * ThumbnailBuilder for an associated user's avatar.
+   */
+  addSection(lines, accessory) {
+    const texts = (Array.isArray(lines) ? lines : [lines]).map((t) => new TextDisplayBuilder().setContent(t));
+    const section = new SectionBuilder().addTextDisplayComponents(...texts);
+    if (accessory instanceof ButtonBuilder) section.setButtonAccessory(accessory);
+    else section.setThumbnailAccessory(accessory);
+    super.addSectionComponents(section);
+    return this;
+  }
+
+  addSeparator({ divider = true, spacing = SeparatorSpacingSize.Small } = {}) {
+    super.addSeparatorComponents(new SeparatorBuilder().setDivider(divider).setSpacing(spacing));
+    return this;
+  }
+
+  /** Small muted brand line — call once per message, on whichever container should carry it. */
+  addFooter() {
+    this.addSeparator();
+    return this.addLine(`-# ${M.BRAND.footer} • <t:${Math.floor(Date.now() / 1000)}:f>`);
+  }
+
+  #emit(text) {
+    if (config.brandImageUrl && !this.#thumbUsed) {
+      this.#thumbUsed = true;
+      super.addSectionComponents(
+        new SectionBuilder()
+          .addTextDisplayComponents(new TextDisplayBuilder().setContent(text))
+          .setThumbnailAccessory(new ThumbnailBuilder().setURL(config.brandImageUrl))
+      );
+    } else {
+      super.addTextDisplayComponents(new TextDisplayBuilder().setContent(text));
+    }
+  }
+}
+
+/** Branded container factory — theme accent color (from the active color scheme unless overridden). */
+function brandContainer(color) {
+  return new BrandContainer(color);
 }
 
 // ---------- role helpers ----------
@@ -95,35 +201,41 @@ async function ephemeral(interaction, content) {
   return interaction.reply(payload);
 }
 
-async function sendLog(guild, embed) {
+async function sendLog(guild, container) {
   if (!config.logChannelId) return;
   const channel = guild.channels.cache.get(config.logChannelId);
-  if (channel) await channel.send({ embeds: [embed] }).catch(() => {});
+  if (channel) await channel.send({ components: [container], flags: MessageFlags.IsComponentsV2 }).catch(() => {});
 }
 
 /**
- * Post an event embed inside the ticket channel (so it ends up in the transcript)
- * and mirror it to the log channel. `extra` may carry content/allowedMentions
- * (e.g. to ping a user who was just added).
+ * Post an event container inside the ticket channel (so it ends up in the transcript)
+ * and mirror it to the log channel. `container` must already have any leading
+ * ping text added (via .addLeadingText(), called before .setTitle()/.setDescription()
+ * so it renders first) — `extra` only carries allowedMentions at this point,
+ * since content can't coexist with IsComponentsV2.
  */
-async function announceInTicket(channel, embed, extra = {}) {
-  await channel.send({ embeds: [embed], ...extra }).catch(() => {});
-  await sendLog(channel.guild, embed);
+async function announceInTicket(channel, container, extra = {}) {
+  await channel.send({ components: [container], flags: MessageFlags.IsComponentsV2, ...extra }).catch(() => {});
+  await sendLog(channel.guild, container);
 }
 
 // ---------- panel ----------
 
 async function postPanel(interaction, title, description) {
-  const embed = brandEmbed()
+  // Two distinct, unrelated choices — a real ActionRow, not accessories.
+  const container = brandContainer()
     .setTitle(title || M.panel.title)
-    .setDescription(description || M.panel.description);
+    .setDescription(description || M.panel.description)
+    .addSeparator()
+    .addFooter();
 
   const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('panel:discord').setLabel(M.panel.discordButton).setEmoji('🟪').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId('panel:website').setLabel(M.panel.websiteButton).setEmoji('🌐').setStyle(ButtonStyle.Success)
   );
+  container.addActionRowComponents(row);
 
-  await interaction.channel.send({ embeds: [embed], components: [row] });
+  await interaction.channel.send({ components: [container], flags: MessageFlags.IsComponentsV2 });
   await ephemeral(interaction, 'Ticket panel posted.');
 }
 
@@ -267,7 +379,7 @@ async function createTicket(interaction, type, reason) {
     console.error('Ticket channel creation failed:', err);
     await sendLog(
       guild,
-      brandEmbed(COLORS.red)
+      brandContainer(COLORS.red)
         .setTitle('⚠️ Ticket creation failed')
         .setDescription(
           `Could not create a ticket channel for ${userLabel(member ?? user)}.\n` +
@@ -308,20 +420,6 @@ async function createTicket(interaction, type, reason) {
     customName: null,
   };
 
-  const embed = brandEmbed()
-    .setTitle(M.ticket.welcomeTitle(type, String(number).padStart(4, '0')))
-    .setDescription(M.ticket.welcomeDescription(userLabel(member ?? user)))
-    .addFields(
-      { name: 'Opened by', value: userLabel(member ?? user), inline: true },
-      { name: 'Status', value: '🔓 Unclaimed', inline: true },
-      { name: 'Reason', value: (reason || 'Not provided').slice(0, 1024) }
-    );
-
-  const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('ticket:claim').setLabel('Claim Ticket').setEmoji('🙋').setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId('ticket:close').setLabel('Close Ticket').setEmoji('🔒').setStyle(ButtonStyle.Danger)
-  );
-
   // Ping the opener and the whole staff team so staff are alerted immediately.
   // (Global policy: user/role pings allowed, @everyone/@here never.)
   const pings = [`<@${user.id}>`];
@@ -331,15 +429,39 @@ async function createTicket(interaction, type, reason) {
     pingRoles.push(config.staffTeamRoleId);
   }
 
+  // "Opened by" pairs naturally with the opener's avatar, and "Status" with
+  // the button that actually changes it — real Sections instead of a bold-text
+  // field grid + a disconnected button row. "Close Ticket" isn't tied to any
+  // one line, so it stays a plain single-button row underneath. The ping line
+  // is added first so it renders above the branded card, same spot it had as
+  // a separate `content` field before.
+  const openerAvatarURL = (member?.user ?? user).displayAvatarURL({ size: 128 });
+  const container = brandContainer()
+    .addLeadingText(pings.join(' '))
+    .setTitle(M.ticket.welcomeTitle(type, String(number).padStart(4, '0')))
+    .setDescription(M.ticket.welcomeDescription(userLabel(member ?? user)))
+    .addSection(`**Opened by**\n${userLabel(member ?? user)}`, new ThumbnailBuilder().setURL(openerAvatarURL))
+    .addSection(
+      '**Status**\n🔓 Unclaimed',
+      new ButtonBuilder().setCustomId('ticket:claim').setLabel('Claim Ticket').setEmoji('🙋').setStyle(ButtonStyle.Success)
+    )
+    .addLine(`**Reason**\n${(reason || 'Not provided').slice(0, 1024)}`)
+    .addSeparator()
+    .addFooter();
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('ticket:close').setLabel('Close Ticket').setEmoji('🔒').setStyle(ButtonStyle.Danger)
+  );
+  container.addActionRowComponents(row);
+
   // Persist the ticket BEFORE sending anything — if a later API call fails,
   // the channel is still tracked and staff can /delete it normally.
   store.setTicket(channel.id, ticket);
 
   const intro = await channel
     .send({
-      content: pings.join(' '),
-      embeds: [embed],
-      components: [row],
+      components: [container],
+      flags: MessageFlags.IsComponentsV2,
       allowedMentions: { users: [user.id], roles: pingRoles },
     })
     .catch((err) => {
@@ -378,19 +500,23 @@ async function createTicket(interaction, type, reason) {
         store.setTicket(channel.id, ticket);
 
         await thread.send({
-          embeds: [
-            brandEmbed()
+          components: [
+            brandContainer()
               .setTitle(M.thread.introTitle(name))
               .setDescription(M.thread.introDescription(channel.id, userLabel(member ?? user)))
               .addFields({ name: 'Reason', value: (reason || 'Not provided').slice(0, 1024) }),
           ],
+          flags: MessageFlags.IsComponentsV2,
         });
-        await channel.send({ embeds: [brandEmbed().setDescription(M.thread.linkedInTicket(thread.id))] });
+        await channel.send({
+          components: [brandContainer().setDescription(M.thread.linkedInTicket(thread.id))],
+          flags: MessageFlags.IsComponentsV2,
+        });
       } catch (err) {
         console.error('Staff thread creation failed:', err);
         await sendLog(
           guild,
-          brandEmbed(COLORS.yellow)
+          brandContainer(COLORS.yellow)
             .setTitle('⚠️ Staff thread creation failed')
             .setDescription(
               `Could not create the staff thread for **${name}**: \`${(err.message || 'unknown').slice(0, 200)}\`\n` +
@@ -403,11 +529,9 @@ async function createTicket(interaction, type, reason) {
 
   await sendLog(
     guild,
-    new EmbedBuilder()
-      .setColor(COLORS.green)
+    brandContainer(COLORS.green)
       .setTitle('🎫 Ticket opened')
       .setDescription(`**${name}** (${type} support) opened by ${userLabel(member ?? user)} — <#${channel.id}>`)
-      .setTimestamp()
   );
 
   await interaction.editReply({ content: `Your ticket has been created: <#${channel.id}>` });
@@ -415,6 +539,14 @@ async function createTicket(interaction, type, reason) {
 
 // ---------- claiming / locking ----------
 
+/**
+ * Patches just the "Status" Section in place — its text line and its Claim
+ * button accessory — leaving every other child of the intro container
+ * (title, description, Opened by, Reason, footer, the standalone Close
+ * button row) untouched via each one's own toJSON(). Same "only ever touch
+ * Status" behavior as before, just targeting a Section + button accessory
+ * now instead of a bold-text field plus a shared bottom ActionRow.
+ */
 async function updateIntroButtons(channel, ticket) {
   if (!ticket.introMessageId) return;
   const intro = await channel.messages.fetch(ticket.introMessageId).catch(() => null);
@@ -433,28 +565,30 @@ async function updateIntroButtons(channel, ticket) {
     claimBtn.setLabel('Claim Ticket').setDisabled(false);
   }
 
-  const row = new ActionRowBuilder().addComponents(
-    claimBtn,
-    new ButtonBuilder().setCustomId('ticket:close').setLabel('Close Ticket').setEmoji('🔒').setStyle(ButtonStyle.Danger)
-  );
+  const container = intro.components[0];
+  if (!container || container.type !== ComponentType.Container) return;
 
-  const embed = EmbedBuilder.from(intro.embeds[0] ?? new EmbedBuilder());
-  if (intro.embeds[0]) {
-    const fields = intro.embeds[0].fields.map((f) =>
-      f.name === 'Status'
-        ? {
-            name: 'Status',
-            value: ticket.claimedById
-              ? `${ticket.locked ? '🔒' : '🔓'} Claimed by ${ticket.claimedByName}`
-              : '🔓 Unclaimed',
-            inline: true,
-          }
-        : f
+  const statusLine = ticket.claimedById
+    ? `${ticket.locked ? '🔒' : '🔓'} Claimed by ${ticket.claimedByName}`
+    : '🔓 Unclaimed';
+
+  const patchedChildren = container.components.map((child) => {
+    if (child.type !== ComponentType.Section) return child.toJSON();
+    const isStatusSection = child.components.some(
+      (c) => c.type === ComponentType.TextDisplay && /\*\*Status\*\*/.test(c.content)
     );
-    embed.setFields(fields);
-  }
+    if (!isStatusSection) return child.toJSON();
+    const patchedTexts = child.components.map((c) =>
+      c.type === ComponentType.TextDisplay && /\*\*Status\*\*/.test(c.content)
+        ? { ...c.toJSON(), content: c.content.replace(/(\*\*Status\*\*\n)[^\n]*/, `$1${statusLine}`) }
+        : c.toJSON()
+    );
+    return { ...child.toJSON(), components: patchedTexts, accessory: claimBtn.toJSON() };
+  });
 
-  await intro.edit({ embeds: [embed], components: [row] }).catch(() => {});
+  await intro
+    .edit({ components: [{ ...container.toJSON(), components: patchedChildren }], flags: MessageFlags.IsComponentsV2 })
+    .catch(() => {});
 }
 
 /**
@@ -540,7 +674,7 @@ async function claimTicket(interaction) {
 
   await announceInTicket(
     channel,
-    brandEmbed(COLORS.green)
+    brandContainer(COLORS.green)
       .setTitle('🙋 Ticket claimed')
       .setDescription(M.ticket.claimed(ticket.name, userLabel(member)))
   );
@@ -569,7 +703,7 @@ async function unlockTicket(interaction) {
 
   await announceInTicket(
     interaction.channel,
-    brandEmbed(COLORS.yellow)
+    brandContainer(COLORS.yellow)
       .setTitle('🔓 Ticket unlocked')
       .setDescription(M.ticket.unlocked(userLabel(member), ticket.name))
   );
@@ -642,7 +776,7 @@ async function transferTicket(interaction) {
 
   await announceInTicket(
     channel,
-    brandEmbed(COLORS.green)
+    brandContainer(COLORS.green)
       .setTitle('🔁 Ticket transferred')
       .setDescription(M.ticket.transferred(userLabel(member), userLabel(targetMember), ticket.name))
   );
@@ -677,7 +811,7 @@ async function renameTicket(interaction, newName) {
 
   await announceInTicket(
     interaction.channel,
-    brandEmbed()
+    brandContainer()
       .setTitle('✏️ Ticket renamed')
       .setDescription(M.ticket.renamed(userLabel(member), oldName, cleaned))
   );
@@ -738,20 +872,21 @@ async function addToTicket(interaction) {
   // Ping whoever was added so they know they now have access.
   // Users always; roles only if they're a configured staff role — never random roles.
   const staffRoleIds = [config.staffTeamRoleId, ...config.staffRoleIds, ...config.higherUpRoleIds];
-  let pingExtra = {};
+  let pingText = null;
+  let pingMentions = {};
   if (targetUser) {
-    pingExtra = { content: `<@${targetUser.id}>`, allowedMentions: { users: [targetUser.id] } };
+    pingText = `<@${targetUser.id}>`;
+    pingMentions = { allowedMentions: { users: [targetUser.id] } };
   } else if (staffRoleIds.includes(targetRole.id)) {
-    pingExtra = { content: `<@&${targetRole.id}>`, allowedMentions: { roles: [targetRole.id] } };
+    pingText = `<@&${targetRole.id}>`;
+    pingMentions = { allowedMentions: { roles: [targetRole.id] } };
   }
 
-  await announceInTicket(
-    channel,
-    brandEmbed(COLORS.green)
-      .setTitle('➕ Added to ticket')
-      .setDescription(M.ticket.added(userLabel(member), label, ticket.name)),
-    pingExtra
-  );
+  const addedContainer = brandContainer(COLORS.green);
+  if (pingText) addedContainer.addLeadingText(pingText);
+  addedContainer.setTitle('➕ Added to ticket').setDescription(M.ticket.added(userLabel(member), label, ticket.name));
+
+  await announceInTicket(channel, addedContainer, pingMentions);
 
   await interaction.editReply({ content: `Added ${label} to this ticket.` });
 }
@@ -832,7 +967,7 @@ async function removeFromTicket(interaction) {
 
   await announceInTicket(
     channel,
-    brandEmbed(COLORS.red)
+    brandContainer(COLORS.red)
       .setTitle('➖ Removed from ticket')
       .setDescription(M.ticket.removed(userLabel(member), label, ticket.name))
   );
@@ -850,23 +985,30 @@ async function generateAndSendTranscript(guild, ticket, meta, ticketChannel = nu
   const localPath = path.join(store.TRANSCRIPTS_DIR, fileName);
   fs.writeFileSync(localPath, html);
 
-  const summary = brandEmbed(COLORS.red)
-    .setTitle(`📄 Transcript — ${ticket.name}`)
-    .addFields(
-      { name: 'Type', value: ticket.type === 'discord' ? 'Discord Support' : 'Website Support', inline: true },
-      { name: 'Opened by', value: `${ticket.openerName} (@${ticket.openerTag})`, inline: true },
-      { name: 'Claimed by', value: ticket.claimedByName ? `${ticket.claimedByName} (@${ticket.claimedByTag})` : 'Unclaimed', inline: true },
-      { name: 'Closed by', value: meta.closedByTag || 'Unknown', inline: true },
-      { name: 'Reason', value: meta.reason || 'No reason provided', inline: true },
-      { name: 'Messages', value: String(messages.length), inline: true }
-    );
+  // Grouped into "who was involved" vs "what happened" instead of one flat
+  // 6-field stack — a separator does the categorizing since none of these
+  // rows have a natural button/avatar accessory to justify a Section.
+  const summary = brandContainer(COLORS.red).setTitle(`📄 Transcript — ${ticket.name}`);
   if (meta.note) summary.setDescription(meta.note);
+  summary
+    .addLine(
+      `**Opened by**\n${ticket.openerName} (@${ticket.openerTag})\n\n` +
+        `**Claimed by**\n${ticket.claimedByName ? `${ticket.claimedByName} (@${ticket.claimedByTag})` : 'Unclaimed'}\n\n` +
+        `**Closed by**\n${meta.closedByTag || 'Unknown'}`
+    )
+    .addSeparator()
+    .addLine(
+      `**Type**\n${ticket.type === 'discord' ? 'Discord Support' : 'Website Support'}\n\n` +
+        `**Reason**\n${meta.reason || 'No reason provided'}\n\n` +
+        `**Messages**\n${messages.length}`
+    )
+    .addFooter();
 
   const attachment = new AttachmentBuilder(Buffer.from(html, 'utf8'), { name: fileName });
 
   const transcriptChannel = guild.channels.cache.get(config.transcriptChannelId);
   if (transcriptChannel) {
-    await transcriptChannel.send({ embeds: [summary], files: [attachment] }).catch((err) => {
+    await transcriptChannel.send({ components: [summary], files: [attachment], flags: MessageFlags.IsComponentsV2 }).catch((err) => {
       console.error('Failed to send transcript:', err);
     });
   } else {
@@ -882,24 +1024,27 @@ async function generateAndSendTranscript(guild, ticket, meta, ticketChannel = nu
   const opener = await guild.members.fetch(ticket.openerId).catch(() => null);
   if (!opener) return;
 
-  const buildRatingRow = () => {
+  // A real branded card (description + the 5-star row folded in) instead of
+  // a bare content string next to a component array.
+  const buildRatingContainer = (promptText) => {
     const staffId = ticket.claimedById || 'none';
-    return [
-      new ActionRowBuilder().addComponents(
-        [1, 2, 3, 4, 5].map((n) =>
-          new ButtonBuilder()
-            .setCustomId(`rate:${ticket.number}:${staffId}:${ticket.openerId}:${n}`)
-            .setLabel(`${n} ⭐`)
-            .setStyle(n >= 4 ? ButtonStyle.Success : n >= 3 ? ButtonStyle.Secondary : ButtonStyle.Danger)
-        )
-      ),
-    ];
+    const row = new ActionRowBuilder().addComponents(
+      [1, 2, 3, 4, 5].map((n) =>
+        new ButtonBuilder()
+          .setCustomId(`rate:${ticket.number}:${staffId}:${ticket.openerId}:${n}`)
+          .setLabel(`${n} ⭐`)
+          .setStyle(n >= 4 ? ButtonStyle.Success : n >= 3 ? ButtonStyle.Secondary : ButtonStyle.Danger)
+      )
+    );
+    const ratingContainer = brandContainer().setDescription(promptText);
+    ratingContainer.addActionRowComponents(row);
+    return ratingContainer;
   };
 
   const dmSent = await opener
     .send({
-      content: M.feedback.dmPrompt(ticket.name),
-      components: buildRatingRow(),
+      components: [buildRatingContainer(M.feedback.dmPrompt(ticket.name))],
+      flags: MessageFlags.IsComponentsV2,
     })
     .then(() => true)
     .catch(() => false);
@@ -909,7 +1054,7 @@ async function generateAndSendTranscript(guild, ticket, meta, ticketChannel = nu
   // DM failed (DMs disabled / bot blocked) — use fallbacks
   await sendLog(
     guild,
-    brandEmbed(COLORS.yellow)
+    brandContainer(COLORS.yellow)
       .setTitle('⚠️ Could not DM rating prompt')
       .setDescription(
         `Could not DM the rating prompt for **${ticket.name}** to ${ticket.openerName} (@${ticket.openerTag}) — ` +
@@ -927,8 +1072,8 @@ async function generateAndSendTranscript(guild, ticket, meta, ticketChannel = nu
       .catch(() => {});
     await ticketChannel
       .send({
-        content: `<@${ticket.openerId}> ${M.feedback.dmFailedFallback(ticket.name)}`,
-        components: buildRatingRow(),
+        components: [buildRatingContainer(`<@${ticket.openerId}> ${M.feedback.dmFailedFallback(ticket.name)}`)],
+        flags: MessageFlags.IsComponentsV2,
         allowedMentions: { users: [ticket.openerId] },
       })
       .catch(() => {});
@@ -949,7 +1094,7 @@ async function noteInThread(guild, ticket, description, { archive = false, lock 
   try {
     if (thread.archived) await thread.setArchived(false);
     if (rename && thread.name !== rename) await thread.setName(rename).catch(() => {});
-    await thread.send({ embeds: [brandEmbed().setDescription(description)] });
+    await thread.send({ components: [brandContainer().setDescription(description)], flags: MessageFlags.IsComponentsV2 });
     if (lock) await thread.setLocked(true);
     if (archive) await thread.setArchived(true);
   } catch (err) {
@@ -1029,20 +1174,21 @@ async function closeTicket(interaction, reason, durationStr) {
     store.setTicket(channel.id, ticket);
 
     const unixTs = Math.floor(Date.parse(ticket.scheduledCloseAt) / 1000);
-    const embed = brandEmbed(COLORS.yellow)
+    const container = brandContainer(COLORS.yellow)
       .setTitle('⏰ Ticket close scheduled')
       .setDescription(M.close.scheduled(userLabel(member), unixTs, reason));
-    await interaction.reply({ embeds: [embed] });
-    await sendLog(interaction.guild, embed);
+    await interaction.reply({ components: [container], flags: MessageFlags.IsComponentsV2 });
+    await sendLog(interaction.guild, container);
     return;
   }
 
   await interaction.reply({
-    embeds: [
-      brandEmbed(COLORS.yellow)
+    components: [
+      brandContainer(COLORS.yellow)
         .setTitle('🔒 Ticket closing in 5 seconds')
         .setDescription(M.close.closingCountdown(userLabel(member), reason)),
     ],
+    flags: MessageFlags.IsComponentsV2,
   });
 
   const closer = { id: member.id, label: userLabel(member) };
@@ -1093,11 +1239,23 @@ async function finalizeCloseUnlocked(channel, closer, reason) {
     await channel.permissionOverwrites.edit(id, { ViewChannel: false, SendMessages: false }).catch(() => {});
   }
 
-  const closedEmbed = brandEmbed(COLORS.red)
+  // Reopen/Delete used to be a separate "Ticket controls" message below this
+  // one — folded into the same card now that Components V2 can carry both a
+  // status line and its follow-up actions together. The log channel gets its
+  // own plain copy without the buttons, since they only work in this channel.
+  const closedContainer = brandContainer(COLORS.red)
     .setTitle('🔒 Ticket closed')
     .setDescription(M.close.closed(ticket.name, closer.label, reason));
-  await channel.send({ embeds: [closedEmbed] }).catch(() => {});
-  await sendLog(channel.guild, closedEmbed);
+  const controlsRow = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('ticket:open').setLabel('Reopen').setEmoji('🔓').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('ticket:delete').setLabel('Delete').setEmoji('🗑️').setStyle(ButtonStyle.Danger)
+  );
+  closedContainer.addActionRowComponents(controlsRow);
+  await channel.send({ components: [closedContainer], flags: MessageFlags.IsComponentsV2 }).catch(() => {});
+  await sendLog(
+    channel.guild,
+    brandContainer(COLORS.red).setTitle('🔒 Ticket closed').setDescription(M.close.closed(ticket.name, closer.label, reason))
+  );
   await noteInThread(channel.guild, ticket, M.thread.closed(ticket.name), { archive: true, rename: ticket.name });
 
   // small delay so the closing announcement lands in the message log / transcript
@@ -1108,12 +1266,6 @@ async function finalizeCloseUnlocked(channel, closer, reason) {
     reason,
     includeRating: true,
   }, channel);
-
-  const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('ticket:open').setLabel('Reopen').setEmoji('🔓').setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId('ticket:delete').setLabel('Delete').setEmoji('🗑️').setStyle(ButtonStyle.Danger)
-  );
-  await channel.send({ content: 'Ticket controls (staff only):', components: [row] }).catch(() => {});
 }
 
 async function deleteTicketCommand(interaction, reason) {
@@ -1137,11 +1289,12 @@ async function deleteTicketCommand(interaction, reason) {
   const channel = interaction.channel;
 
   await interaction.reply({
-    embeds: [
-      brandEmbed(COLORS.red)
+    components: [
+      brandContainer(COLORS.red)
         .setTitle('🗑️ Ticket deleting in 5 seconds')
         .setDescription(M.close.deletingCountdown(userLabel(member), reason)),
     ],
+    flags: MessageFlags.IsComponentsV2,
   });
 
   const deleter = { id: member.id, label: userLabel(member) };
@@ -1176,7 +1329,7 @@ async function finalizeDeleteUnlocked(channel, deleter, reason) {
 
   await sendLog(
     channel.guild,
-    brandEmbed(COLORS.red)
+    brandContainer(COLORS.red)
       .setTitle('🗑️ Ticket deleted')
       .setDescription(`**${ticket.name}** was deleted by ${deleter.label}. Reason: ${reason || 'No reason provided'}`)
   );
@@ -1206,9 +1359,9 @@ async function openTicket(interaction) {
   if (pending) {
     const what = pending.kind === 'close' ? 'Closing' : 'Deletion';
     const description = M.close.cancelled(what, ticket.name, userLabel(member));
-    const embed = brandEmbed(COLORS.green).setTitle('✅ Cancelled').setDescription(description);
-    await interaction.reply({ embeds: [embed] });
-    await sendLog(interaction.guild, embed);
+    const container = brandContainer(COLORS.green).setTitle('✅ Cancelled').setDescription(description);
+    await interaction.reply({ components: [container], flags: MessageFlags.IsComponentsV2 });
+    await sendLog(interaction.guild, container);
     await noteInThread(interaction.guild, ticket, description);
     return;
   }
@@ -1220,9 +1373,9 @@ async function openTicket(interaction) {
     store.setTicket(channel.id, ticket);
 
     const description = M.close.cancelled('Scheduled closing', ticket.name, userLabel(member));
-    const embed = brandEmbed(COLORS.green).setTitle('✅ Scheduled close cancelled').setDescription(description);
-    await interaction.reply({ embeds: [embed] });
-    await sendLog(interaction.guild, embed);
+    const container = brandContainer(COLORS.green).setTitle('✅ Scheduled close cancelled').setDescription(description);
+    await interaction.reply({ components: [container], flags: MessageFlags.IsComponentsV2 });
+    await sendLog(interaction.guild, container);
     await noteInThread(interaction.guild, ticket, description);
     return;
   }
@@ -1256,11 +1409,11 @@ async function openTicket(interaction) {
 
   store.historyUpsert(ticket.number, { status: 'open', name: ticket.name });
 
-  const embed = brandEmbed(COLORS.green)
+  const container = brandContainer(COLORS.green)
     .setTitle('🔓 Ticket reopened')
     .setDescription(M.close.reopened(ticket.name, userLabel(member)));
-  await interaction.reply({ embeds: [embed] });
-  await sendLog(interaction.guild, embed);
+  await interaction.reply({ components: [container], flags: MessageFlags.IsComponentsV2 });
+  await sendLog(interaction.guild, container);
   await noteInThread(interaction.guild, ticket, M.thread.reopened(ticket.name), { rename: ticket.name });
 }
 
@@ -1322,7 +1475,7 @@ async function autoUnclaimUnlocked(channel, ticket) {
 
   await announceInTicket(
     channel,
-    brandEmbed(COLORS.yellow)
+    brandContainer(COLORS.yellow)
       .setTitle('⏰ Ticket auto-unclaimed')
       .setDescription(M.ticket.autoUnclaimed(prevName ?? 'the claimer', AUTO_UNCLAIM_MINUTES))
   );
@@ -1396,19 +1549,27 @@ async function escalateTicket(channel, ticket, why) {
   const higherUpRoles = config.higherUpRoleIds.filter((id) => channel.guild.roles.cache.has(id));
   const pings = higherUpRoles.map((id) => `<@&${id}>`).join(' ');
 
-  const embed = brandEmbed(COLORS.red)
-    .setTitle('🚨 Ticket escalated')
-    .setDescription(`**${ticket.name}** needs attention: ${why}`);
+  const container = brandContainer(COLORS.red);
+  if (pings) container.addLeadingText(pings);
+  container.setTitle('🚨 Ticket escalated').setDescription(`**${ticket.name}** needs attention: ${why}`);
 
   // Deliberate higher-up ping so escalations are impossible to miss.
   await channel
     .send({
-      content: pings || undefined,
-      embeds: [embed],
+      components: [container],
+      flags: MessageFlags.IsComponentsV2,
       allowedMentions: { roles: higherUpRoles },
     })
     .catch(() => {});
-  await sendLog(channel.guild, embed.setDescription(`**${ticket.name}** (<#${channel.id}>) needs attention: ${why}`));
+
+  // The log channel gets its own container with a channel link in the description
+  // instead — the in-channel message doesn't need to link to the channel it's already in.
+  await sendLog(
+    channel.guild,
+    brandContainer(COLORS.red)
+      .setTitle('🚨 Ticket escalated')
+      .setDescription(`**${ticket.name}** (<#${channel.id}>) needs attention: ${why}`)
+  );
 }
 
 // ---------- bot permission / setup self-check ----------
@@ -1483,7 +1644,7 @@ async function reportSetupIssues(guild, force = false) {
     console.warn('⚠️ Setup issues:\n - ' + issues.join('\n - '));
     await sendLog(
       guild,
-      brandEmbed(COLORS.red)
+      brandContainer(COLORS.red)
         .setTitle('⚠️ Bot setup issues detected')
         .setDescription(issues.map((i) => `• ${i}`).join('\n').slice(0, 4000))
     );
@@ -1499,7 +1660,7 @@ module.exports = {
   userLabel,
   ephemeral,
   sendLog,
-  brandEmbed,
+  brandContainer,
   postPanel,
   openTicketModal,
   // ticket creation is serialized per user (blocks double-submits),

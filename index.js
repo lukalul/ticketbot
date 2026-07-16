@@ -101,6 +101,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       if (interaction.commandName === 'reply') return extras.replyAutocomplete(interaction);
     } else if (interaction.isStringSelectMenu()) {
       if (interaction.customId === 'setup:menu') return await extras.setupMenuSelect(interaction);
+      if (interaction.customId === 'setup:pick:colorscheme') return await extras.setupColorSchemePick(interaction);
     } else if (interaction.isChannelSelectMenu()) {
       if (interaction.customId.startsWith('setup:pick:channel:')) return await extras.setupChannelPick(interaction);
     } else if (interaction.isRoleSelectMenu()) {
