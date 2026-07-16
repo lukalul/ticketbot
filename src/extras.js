@@ -24,7 +24,18 @@ const M = require('./messages');
 const attachments = require('./attachments');
 const { buildTranscriptHTML } = require('./transcript');
 const { DATA_DIR } = require('./db');
-const { isStaff, isHigherUp, userLabel, ephemeral, sendLog, brandContainer, checkSetupIssues } = require('./tickets');
+const {
+  isStaff,
+  isHigherUp,
+  userLabel,
+  ephemeral,
+  sendLog,
+  brandContainer,
+  checkSetupIssues,
+  getTicketTypes,
+  getTicketType,
+  buttonStyleOf,
+} = require('./tickets');
 
 const COLORS = M.COLORS;
 
@@ -281,7 +292,7 @@ async function historyCommand(interaction) {
       const status = STATUS_ICONS[t.status] ?? t.status;
       const claimed = t.claimedByName ? ` | handled by ${t.claimedByName}` : '';
       const closeReason = t.closeReason ? ` | close reason: ${t.closeReason.slice(0, 60)}` : '';
-      return `**#${String(t.number).padStart(4, '0')}** (${t.type}) — ${status} | opened ${opened}${claimed}${closeReason}`;
+      return `**#${String(t.number).padStart(4, '0')}** (${getTicketType(t.type).label}) — ${status} | opened ${opened}${claimed}${closeReason}`;
     });
     container.addLine(`**Tickets (${history.length} total, newest first)**\n` + lines.join('\n').slice(0, 1024));
   }
@@ -314,6 +325,7 @@ const MENU_OPTIONS = [
   { value: 'show', label: 'Show configuration', description: 'View all current settings + health check', emoji: '📋' },
   { value: 'branding', label: 'Branding', description: 'Bot display name + logo image shown in embeds', emoji: '🎨' },
   { value: 'colorscheme', label: 'Color scheme', description: 'Pick the accent color for all bot messages', emoji: '🎨' },
+  { value: 'panel', label: 'Panel & ticket types', description: 'Add/edit/remove the ticket type buttons shown on the panel', emoji: '🗂️' },
   { value: 'channel:transcripts', label: 'Transcript channel', description: 'Where closed-ticket transcripts are posted', emoji: '📄' },
   { value: 'channel:logs', label: 'Log channel', description: 'Where all ticket events are logged', emoji: '📝' },
   { value: 'channel:stats', label: 'Stats channel', description: 'Where /stats can be used', emoji: '📊' },
@@ -376,6 +388,10 @@ function buildShowContainers(guild) {
       { name: 'Embed image', value: config.brandImageUrl ? config.brandImageUrl : '*none set*', inline: true }
     );
 
+  const panelTypes = brandContainer()
+    .setTitle('🗂️ Panel & ticket types')
+    .setDescription(getTicketTypes().map((t) => `${t.emoji} **${t.label}**${t.description ? ` — ${t.description}` : ''}`).join('\n'));
+
   const channels = brandContainer()
     .setTitle('📡 Channels')
     .setDescription('Tickets are created as top-level channels (no category).')
@@ -414,7 +430,7 @@ function buildShowContainers(guild) {
     .setDescription(issues.length ? issues.map((i) => `• ${i}`).join('\n').slice(0, 1024) : 'No problems detected.')
     .addFooter();
 
-  return [branding, channels, roles, timing, health];
+  return [branding, panelTypes, channels, roles, timing, health];
 }
 
 async function setupCommand(interaction) {
@@ -478,6 +494,41 @@ async function setupMenuSelect(interaction) {
       .setDescription('Pick the accent color used across every message the bot sends. Success/error/warning colors stay the same regardless.');
     colorContainer.addActionRowComponents(new ActionRowBuilder().addComponents(select), backRow());
     return interaction.update({ components: [colorContainer], flags: MessageFlags.IsComponentsV2 });
+  }
+
+  if (value === 'panel') {
+    const types = getTicketTypes();
+    const editOptions = [
+      ...types.map((t) =>
+        new StringSelectMenuOptionBuilder().setLabel(`Edit: ${t.label}`).setDescription(`id: ${t.id}`).setValue(`edit:${t.id}`).setEmoji(t.emoji)
+      ),
+      new StringSelectMenuOptionBuilder().setLabel('Add new ticket type').setDescription('Adds another button to the panel').setValue('add').setEmoji('➕'),
+    ];
+    const editSelect = new StringSelectMenuBuilder()
+      .setCustomId('setup:pick:panel:edit')
+      .setPlaceholder('Add or edit a ticket type...')
+      .addOptions(editOptions);
+
+    const rows = [new ActionRowBuilder().addComponents(editSelect)];
+    if (types.length > 1) {
+      const removeOptions = types.map((t) =>
+        new StringSelectMenuOptionBuilder().setLabel(`Remove: ${t.label}`).setValue(t.id).setEmoji('🗑️')
+      );
+      const removeSelect = new StringSelectMenuBuilder()
+        .setCustomId('setup:pick:panel:remove')
+        .setPlaceholder('Remove a ticket type...')
+        .addOptions(removeOptions);
+      rows.push(new ActionRowBuilder().addComponents(removeSelect));
+    }
+
+    const panelTypesContainer = brandContainer()
+      .setTitle('🗂️ Panel & ticket types')
+      .setDescription(
+        'Each ticket type below becomes one button on the `/panel` message.\n\n' +
+          types.map((t) => `${t.emoji} **${t.label}**${t.description ? ` — ${t.description}` : ''}`).join('\n')
+      );
+    panelTypesContainer.addActionRowComponents(...rows, backRow());
+    return interaction.update({ components: [panelTypesContainer], flags: MessageFlags.IsComponentsV2 });
   }
 
   if (value.startsWith('channel:')) {
@@ -558,6 +609,105 @@ async function setupColorSchemePick(interaction) {
   await logSettingChange(interaction.guild, interaction.member, summary);
 }
 
+function slugify(text) {
+  return text
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32);
+}
+
+function panelTypeModal(customId, title, current = {}) {
+  const modal = new ModalBuilder().setCustomId(customId).setTitle(title);
+  const labelInput = new TextInputBuilder()
+    .setCustomId('label')
+    .setLabel('Button label')
+    .setStyle(TextInputStyle.Short)
+    .setRequired(true)
+    .setMaxLength(80)
+    .setValue(current.label || '');
+  const emojiInput = new TextInputBuilder()
+    .setCustomId('emoji')
+    .setLabel('Emoji')
+    .setStyle(TextInputStyle.Short)
+    .setRequired(true)
+    .setMaxLength(100)
+    .setValue(current.emoji || '');
+  const descInput = new TextInputBuilder()
+    .setCustomId('description')
+    .setLabel('Short description (shown on the panel)')
+    .setStyle(TextInputStyle.Short)
+    .setRequired(false)
+    .setMaxLength(150)
+    .setValue(current.description || '');
+  modal.addComponents(
+    new ActionRowBuilder().addComponents(labelInput),
+    new ActionRowBuilder().addComponents(emojiInput),
+    new ActionRowBuilder().addComponents(descInput)
+  );
+  return modal;
+}
+
+/** Dropdown from the Panel & ticket types screen — either "Add new" or "Edit: <existing>". */
+async function setupPanelEditPick(interaction) {
+  const value = interaction.values[0];
+
+  if (value === 'add') {
+    return interaction.showModal(panelTypeModal('setup:modal:panel:add', 'Add ticket type'));
+  }
+
+  const id = value.slice('edit:'.length);
+  const type = getTicketTypes().find((t) => t.id === id);
+  if (!type) return ephemeral(interaction, 'That ticket type no longer exists.');
+
+  return interaction.showModal(panelTypeModal(`setup:modal:panel:edit:${id}`, 'Edit ticket type', type));
+}
+
+/** Dropdown from the Panel & ticket types screen — removes the picked type outright. */
+async function setupPanelRemovePick(interaction) {
+  const id = interaction.values[0];
+  const types = getTicketTypes();
+  if (types.length <= 1) {
+    return ephemeral(interaction, 'At least one ticket type must remain.');
+  }
+  const removed = types.find((t) => t.id === id);
+  config.setSetting('ticketTypes', types.filter((t) => t.id !== id));
+  const summary = `Removed ticket type **${removed?.label ?? id}**.`;
+  await interaction.update(confirmPayload(summary));
+  await logSettingChange(interaction.guild, interaction.member, summary);
+}
+
+/** Submit handler for the Add/Edit ticket type modals — see setupModalSubmit's 'panel' branch. */
+async function setupPanelModalSubmit(interaction, parts) {
+  const action = parts[3]; // 'add' | 'edit'
+  const label = interaction.fields.getTextInputValue('label').trim();
+  const emoji = interaction.fields.getTextInputValue('emoji').trim();
+  const description = interaction.fields.getTextInputValue('description').trim();
+
+  if (!label) return interaction.reply({ content: 'Label cannot be empty.', flags: MessageFlags.Ephemeral });
+  if (!emoji) return interaction.reply({ content: 'Emoji cannot be empty.', flags: MessageFlags.Ephemeral });
+
+  const types = getTicketTypes();
+  let summary;
+
+  if (action === 'add') {
+    let id = slugify(label) || 'type';
+    if (types.some((t) => t.id === id)) id = `${id}-${Date.now().toString(36)}`;
+    config.setSetting('ticketTypes', [...types, { id, label, emoji, description: description || undefined, style: 'Primary' }]);
+    summary = `Added ticket type **${label}**.`;
+  } else {
+    const id = parts[4];
+    config.setSetting(
+      'ticketTypes',
+      types.map((t) => (t.id === id ? { ...t, label, emoji, description: description || undefined } : t))
+    );
+    summary = `Updated ticket type **${label}**.`;
+  }
+
+  await interaction.update(confirmPayload(summary));
+  await logSettingChange(interaction.guild, interaction.member, summary);
+}
+
 async function setupRolePick(interaction) {
   const parts = interaction.customId.split(':'); // setup:pick:role:staffteam | setup:pick:roles:staff | setup:pick:roles:higherup
   const kind = parts[2];
@@ -587,7 +737,12 @@ async function setupRolePick(interaction) {
 }
 
 async function setupModalSubmit(interaction) {
-  const which = interaction.customId.split(':')[2]; // 'cooldown' | 'escalation' | 'branding'
+  const parts = interaction.customId.split(':'); // setup:modal:<which>[:<sub>[:<id>]]
+  const which = parts[2]; // 'cooldown' | 'escalation' | 'branding' | 'panel'
+
+  if (which === 'panel') {
+    return setupPanelModalSubmit(interaction, parts);
+  }
 
   if (which === 'branding') {
     const name = interaction.fields.getTextInputValue('name').trim();
@@ -648,12 +803,21 @@ async function testCommand(interaction) {
     row.components.forEach((b) => b.setDisabled(true));
     return row;
   };
-  const panelRow = disabled(
-    new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId('test:p1').setLabel(M.panel.discordButton).setEmoji('🟪').setStyle(ButtonStyle.Primary),
-      new ButtonBuilder().setCustomId('test:p2').setLabel(M.panel.websiteButton).setEmoji('🌐').setStyle(ButtonStyle.Success)
-    )
-  );
+  const testTypes = getTicketTypes();
+  const sampleType = testTypes[0] ?? { id: 'general', label: 'Support', emoji: '🎫', style: 'Primary' };
+  const panelRows = [];
+  for (let i = 0; i < testTypes.length; i += 5) {
+    const chunk = testTypes.slice(i, i + 5);
+    panelRows.push(
+      disabled(
+        new ActionRowBuilder().addComponents(
+          chunk.map((t, idx) =>
+            new ButtonBuilder().setCustomId(`test:p${i + idx}`).setLabel(t.label).setEmoji(t.emoji).setStyle(buttonStyleOf(t))
+          )
+        )
+      )
+    );
+  }
   // The intro card's Claim button is a Section accessory now, not part of a
   // row — only Close (unrelated to any one line) stays a standalone row.
   const closeRow = disabled(
@@ -681,8 +845,9 @@ async function testCommand(interaction) {
 
   // Real Sections: "Opened by" pairs with the opener's avatar, "Status" with
   // the (disabled, sample) Claim button — same shape as the real intro card.
+  // Close is folded straight into this card (not attached elsewhere), same as createTicket does for real.
   const introCard = brandContainer()
-    .setTitle(M.ticket.welcomeTitle('discord', num))
+    .setTitle(M.ticket.welcomeTitle(sampleType, num))
     .setDescription(M.ticket.welcomeDescription(label))
     .addSection(`**Opened by**\n${label}`, new ThumbnailBuilder().setURL(avatarURLSample))
     .addSection(
@@ -692,6 +857,11 @@ async function testCommand(interaction) {
     .addLine(`**Reason**\n${reason}`)
     .addSeparator()
     .addFooter();
+  introCard.addActionRowComponents(closeRow);
+
+  // Buttons folded straight into the panel preview card, same as postPanel does for real.
+  const panelCard = brandContainer().setTitle(M.panel.title).setDescription(M.panel.description(testTypes)).addSeparator().addFooter();
+  panelCard.addActionRowComponents(...panelRows.slice(0, 5));
 
   // Reopen/Delete are folded straight into the "Ticket closed" card now,
   // instead of a separate "Ticket controls" message underneath it.
@@ -715,7 +885,7 @@ async function testCommand(interaction) {
     .setTitle('📄 Transcript — closed-0001')
     .addLine(`**Opened by**\n${label}\n\n**Claimed by**\n${label}\n\n**Closed by**\n${label}`)
     .addSeparator()
-    .addLine(`**Type**\nDiscord Support\n\n**Reason**\n${reason}\n\n**Messages**\n42`);
+    .addLine(`**Type**\n${sampleType.label}\n\n**Reason**\n${reason}\n\n**Messages**\n42`);
 
   // Same per-row Section + avatar thumbnail as the real /stats leaderboard.
   const leaderboardCard = brandContainer()
@@ -744,7 +914,7 @@ async function testCommand(interaction) {
     .addSection('**Ticket ban**\n✅ Not banned', new ThumbnailBuilder().setURL(avatarURLSample))
     .addSeparator()
     .addLine(
-      `**Tickets (2 total, newest first)**\n**#${num}** (discord) — 🔒 Closed | opened 2026-07-10 | handled by Staff | close reason: resolved`
+      `**Tickets (2 total, newest first)**\n**#${num}** (${sampleType.label}) — 🔒 Closed | opened 2026-07-10 | handled by Staff | close reason: resolved`
     );
 
   // Each section becomes one message: an optional header TextDisplay, plus
@@ -757,7 +927,7 @@ async function testCommand(interaction) {
     {
       content: '## 🧪 /test — 1. Panel & ticket creation',
       containers: [
-        brandContainer().setTitle(M.panel.title).setDescription(M.panel.description).addSeparator().addFooter(),
+        panelCard,
         introCard,
         brandContainer().setDescription(M.thread.linkedInTicket(interaction.channelId)),
         brandContainer()
@@ -766,9 +936,8 @@ async function testCommand(interaction) {
           .addLine(`**Reason**\n${reason}`),
         brandContainer(COLORS.green)
           .setTitle('🎫 Ticket opened')
-          .setDescription(`**${name}** (discord support) opened by ${label} — <#${interaction.channelId}>`),
+          .setDescription(`**${name}** (${sampleType.label}) opened by ${label} — <#${interaction.channelId}>`),
       ],
-      rows: [panelRow, closeRow],
     },
     {
       content: '## 🧪 2. Claiming & management (1/2)',
@@ -890,6 +1059,31 @@ async function testCommand(interaction) {
       content: '## 🧪 8b. `/setup` -> Show configuration (real data, multiple containers in one message)',
       containers: buildShowContainers(interaction.guild),
     },
+    {
+      content: '## 🧪 8c. `/setup` -> Panel & ticket types (real data)',
+      containers: [
+        brandContainer()
+          .setTitle('🗂️ Panel & ticket types')
+          .setDescription(
+            'Each ticket type below becomes one button on the `/panel` message.\n\n' +
+              testTypes.map((t) => `${t.emoji} **${t.label}**${t.description ? ` — ${t.description}` : ''}`).join('\n')
+          ),
+      ],
+      rows: [
+        disabled(
+          new ActionRowBuilder().addComponents(
+            new StringSelectMenuBuilder()
+              .setCustomId('test:panelmenu')
+              .setPlaceholder('Add or edit a ticket type...')
+              .addOptions(
+                testTypes
+                  .map((t) => new StringSelectMenuOptionBuilder().setLabel(`Edit: ${t.label}`).setValue(`edit:${t.id}`).setEmoji(t.emoji))
+                  .concat(new StringSelectMenuOptionBuilder().setLabel('Add new ticket type').setValue('add').setEmoji('➕'))
+              )
+          )
+        ),
+      ],
+    },
   ];
 
   let sent = 0;
@@ -924,7 +1118,7 @@ async function testCommand(interaction) {
 
   const demoTicket = {
     name: 'ticket-test-preview',
-    type: 'discord',
+    type: sampleType.id,
     openerName: interaction.member.displayName,
     openerTag: `@${interaction.user.username}`,
     openerId: interaction.user.id,
@@ -968,7 +1162,8 @@ async function testCommand(interaction) {
       {
         name: '🎫 Tickets',
         value:
-          '• Panel-based creation (Discord/Website support), `/panel title: description:` to customize what it says\n' +
+          '• Panel-based creation — ticket types (labels, emojis, descriptions) fully configurable via `/setup`\n' +
+          '• `/panel title: description:` to override the panel text per-post\n' +
           '• Top-level channels, sequentially numbered\n' +
           '• One open ticket per user + anti-spam cooldown\n' +
           '• `/rename` — sticks through close/reopen (thread + transcript follow it too)',
@@ -1017,7 +1212,7 @@ async function testCommand(interaction) {
         value:
           '• `/ticketban` / `/ticketunban`, `/history`, rank-checked `/add` / `/remove`\n' +
           '• `/reply` canned replies (ticket-only) — edit `src/messages.js` to add more\n' +
-          '• `/setup` — one dropdown-driven command for every setting, including **Branding** and **Color scheme**, with a health check\n' +
+          '• `/setup` — one dropdown-driven command for every setting, including **Branding**, **Color scheme**, and **Panel & ticket types**, with a health check\n' +
           '• `/test` (this command) — allowlisted preview of everything the bot can send',
       },
       {
@@ -1125,6 +1320,8 @@ module.exports = {
   setupChannelPick,
   setupRolePick,
   setupColorSchemePick,
+  setupPanelEditPick,
+  setupPanelRemovePick,
   setupModalSubmit,
   statsCommand,
   staffStatsCommand,

@@ -62,30 +62,27 @@ module.exports = {
   // ---------- ticket panel ----------
   // These are only the fallback defaults — /panel accepts title:/description:
   // options to override them per-post, and they're also shown as placeholders
-  // in /test.
+  // in /test. The button list itself comes from config.ticketTypes (edit via
+  // /setup -> Panel & ticket types), so the description is generated from
+  // whatever types are currently configured rather than hardcoded.
   panel: {
     title: '🎫 Support',
-    description:
+    description: (types) =>
       'Need help? Open a ticket by clicking one of the buttons below.\n\n' +
-      '🟪 **Discord Support** — issues related to this Discord server\n' +
-      '🌐 **Website Support** — issues related to our website\n\n' +
-      'A staff member will assist you as soon as possible.',
-    discordButton: 'Discord Support',
-    websiteButton: 'Website Support',
+      types.map((t) => `${t.emoji} **${t.label}**${t.description ? ` — ${t.description}` : ''}`).join('\n') +
+      '\n\nA staff member will assist you as soon as possible.',
   },
 
   // ---------- ticket opening form ----------
   modal: {
-    discordTitle: 'Discord Support Ticket',
-    websiteTitle: 'Website Support Ticket',
+    title: (typeLabel) => `${typeLabel} Ticket`.slice(0, 45),
     reasonLabel: 'Why are you opening this ticket?',
     reasonPlaceholder: 'Describe your issue...',
   },
 
   // ---------- inside the ticket ----------
   ticket: {
-    welcomeTitle: (type, number) =>
-      `${type === 'discord' ? '🟪 Discord' : '🌐 Website'} Support — Ticket #${number}`,
+    welcomeTitle: (type, number) => `${type.emoji} ${type.label} — Ticket #${number}`,
     welcomeDescription: (openerLabel) =>
       `Welcome ${openerLabel}!\n\n` +
       `Thank you for contacting **${BRAND.name}** support. ` +

@@ -14,6 +14,7 @@
  */
 const fs = require('fs');
 const M = require('./messages');
+const config = require('./config');
 
 const IMAGE_TYPES = /^image\/(png|jpe?g|gif|webp)/i;
 const MAX_INLINE_PER_IMAGE = 2 * 1024 * 1024; // 2MB per image
@@ -376,7 +377,7 @@ function buildTranscriptHTML(ticket, messages, meta) {
 
   const metaRows = [
     ['Ticket', esc(ticket.name)],
-    ['Type', esc(ticket.type === 'discord' ? 'Discord Support' : 'Website Support')],
+    ['Type', esc((config.ticketTypes || []).find((t) => t.id === ticket.type)?.label ?? ticket.type)],
     ['Opened by', esc(ticket.openerName) + ' (' + esc(ticket.openerTag) + ') `ID: ' + esc(ticket.openerId) + '`'],
     ['Opened at', fmtTime(ticket.createdAt)],
     ['Open reason', esc(ticket.reason || 'Not provided')],

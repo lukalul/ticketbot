@@ -15,6 +15,13 @@ const DEFAULTS = {
   colorScheme: 'purple',
   staffRoleIds: [],
   higherUpRoleIds: [],
+  // Each entry becomes one button on the /panel message. `style` is a
+  // ButtonStyle name (Primary/Secondary/Success/Danger). Configurable via
+  // /setup -> Panel & ticket types.
+  ticketTypes: [
+    { id: 'discord', label: 'Discord Support', emoji: '🟪', description: 'issues related to this Discord server', style: 'Primary' },
+    { id: 'website', label: 'Website Support', emoji: '🌐', description: 'issues related to our website', style: 'Success' },
+  ],
 };
 
 const config = { ...DEFAULTS, ...base };

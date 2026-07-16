@@ -8,8 +8,9 @@
  * only, so it's safe to open source.
  *
  * Anything not listed here (channels, staff/higher-up roles, panel cooldown,
- * escalation time, branding) doesn't need to be set here at all — configure
- * it in-Discord after the bot is running, with `/setup`.
+ * escalation time, branding, ticket types shown on the panel) doesn't need
+ * to be set here at all — configure it in-Discord after the bot is running,
+ * with `/setup`.
  */
 module.exports = {
   // Your bot's token, from https://discord.com/developers/applications
