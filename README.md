@@ -2,7 +2,7 @@
 
 **A full-featured, self-hosted Discord support ticket bot** — panel-based ticket creation, staff claiming with channel locking, scheduled close/delete, staff discussion threads, ratings, and gorgeous auto-generated HTML transcripts (attachments, avatars, and animated GIFs included).
 
-Drop it into any server and make it yours: the bot's name and logo are rebrandable straight from Discord with `/setup`, no code or redeploy required.
+Drop it into any server and make it yours: the bot's name and logo are rebrandable straight from Discord with `/setup`, no code or redeploy required. Every message the bot sends is built with Discord's [Components V2](https://discord.com/developers/docs/components/overview) UI system rather than classic embeds — same information, a more flexible layout.
 
 ![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)
 ![Node](https://img.shields.io/badge/node-%3E%3D22.5.0-brightgreen.svg)
@@ -22,6 +22,7 @@ Drop it into any server and make it yours: the bot's name and logo are rebrandab
 - ⭐ **Ratings & stats** — DM rating prompts, `/stats` leaderboard, `/staffstats` deep-dive
 - 🚫 **Ticket bans**, full **`/history`**, canned **`/reply`** replies
 - 🎨 **Rebrandable** — name + logo image, both set live via `/setup`, no restart needed
+- 🧩 **Components V2 UI** — every panel, announcement, and menu is built from Discord's modern component system instead of classic embeds
 - 🔐 **Single-admin gate** — one Discord user ID in `config.js` controls all of `/setup` and `/test`, not editable from Discord itself
 
 ---

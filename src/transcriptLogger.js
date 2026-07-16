@@ -1,4 +1,4 @@
-const { Events } = require('discord.js');
+const { Events, MessageFlags, ComponentType, cleanContent } = require('discord.js');
 const store = require('./store');
 const stats = require('./stats');
 const tickets = require('./tickets');
@@ -16,6 +16,35 @@ function authorRoleTag(message, ticket) {
   return null;
 }
 
+/** Recursively pulls all TextDisplay text out of a Components V2 component tree, in order. */
+function extractComponentsV2Text(components) {
+  const lines = [];
+  for (const c of components ?? []) {
+    if (c.type === ComponentType.TextDisplay) {
+      lines.push(c.content);
+    } else if (c.type === ComponentType.Section || c.type === ComponentType.Container) {
+      lines.push(...extractComponentsV2Text(c.components));
+    }
+  }
+  return lines;
+}
+
+/**
+ * The bot's own announcements are sent as Components V2 (see brandContainer()
+ * in tickets.js) — content can't coexist with that, so their text lives in
+ * TextDisplay components instead of message.content. Recover it here (with the
+ * same mention resolution message.cleanContent normally does) so transcripts
+ * still show what the bot actually said instead of a blank line.
+ */
+function textContentOf(message) {
+  const plain = message.cleanContent || message.content || '';
+  if (plain) return plain;
+  if (message.flags?.has(MessageFlags.IsComponentsV2)) {
+    return cleanContent(extractComponentsV2Text(message.components).join('\n\n'), message.channel);
+  }
+  return '';
+}
+
 function serializeMessage(message, inThread, roleTag) {
   return {
     id: message.id,
@@ -25,7 +54,7 @@ function serializeMessage(message, inThread, roleTag) {
     bot: message.author.bot,
     thread: inThread,
     role: roleTag,
-    content: message.cleanContent ?? message.content ?? '',
+    content: textContentOf(message),
     attachments: message.attachments.map((a) => ({
       name: a.name,
       url: a.url,
